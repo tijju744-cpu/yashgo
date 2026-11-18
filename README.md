@@ -1,4 +1,12 @@
-# 🎵 Telegram Music Assistant (Go)
+# Yash Go Music Bot
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8.svg?logo=go)](go.mod)
+[![GitHub repository](https://img.shields.io/badge/GitHub-yashcodex121%2Fyash--go--bot-181717.svg?logo=github)](https://github.com/yashcodex121/yash-go-bot)
+
+**Created by Yash** · [GitHub repository](https://github.com/yashcodex121/yash-go-bot)
+
+## Telegram Music Assistant
 
 Ek **Telegram music bot / assistant** jo aapke supergroup ke **voice chat me join** karke
 gaane stream karta hai — Go + MTProto (gotd) + ffmpeg + yt-dlp se.
@@ -279,3 +287,8 @@ go build -o bin/musicbot ./cmd/musicbot
 ```
 
 Made with ❤️ in Go.
+
+## License
+
+Copyright (c) 2026 Yash. This project is licensed under the MIT License; see
+[LICENSE](LICENSE) for details.

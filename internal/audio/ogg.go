@@ -1,3 +1,10 @@
+// Yash Go Music Bot
+// File: internal/audio/ogg.go
+// Created by Yash
+// Copyright (c) 2026 Yash
+// GitHub: https://github.com/yashcodex121/yash-go-bot
+// SPDX-License-Identifier: MIT
+
 // Package audio turns a remote stream into Opus packets ready for the
 // Telegram group call: ffmpeg downloads/decodes/encodes, the Ogg reader pulls
 // the packets out.

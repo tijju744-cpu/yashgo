@@ -1,3 +1,10 @@
+// Yash Go Music Bot
+// File: internal/store/store.go
+// Created by Yash
+// Copyright (c) 2026 Yash
+// GitHub: https://github.com/yashcodex121/yash-go-bot
+// SPDX-License-Identifier: MIT
+
 // Package store persists per-chat settings, registered chat IDs and owner sudo
 // IDs either in MongoDB or in a JSON file.
 package store

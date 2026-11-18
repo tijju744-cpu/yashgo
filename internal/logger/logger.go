@@ -1,3 +1,10 @@
+// Yash Go Music Bot
+// File: internal/logger/logger.go
+// Created by Yash
+// Copyright (c) 2026 Yash
+// GitHub: https://github.com/yashcodex121/yash-go-bot
+// SPDX-License-Identifier: MIT
+
 // Package logger builds the structured logger used across the bot:
 // human readable text on stdout plus optional JSON lines on disk.
 package logger

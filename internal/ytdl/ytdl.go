@@ -1,3 +1,10 @@
+// Yash Go Music Bot
+// File: internal/ytdl/ytdl.go
+// Created by Yash
+// Copyright (c) 2026 Yash
+// GitHub: https://github.com/yashcodex121/yash-go-bot
+// SPDX-License-Identifier: MIT
+
 // Package ytdl wraps yt-dlp: searching, resolving playlists and obtaining
 // direct audio stream urls.
 package ytdl

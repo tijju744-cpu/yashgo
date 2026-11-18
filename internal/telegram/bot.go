@@ -1,3 +1,10 @@
+// Yash Go Music Bot
+// File: internal/telegram/bot.go
+// Created by Yash
+// Copyright (c) 2026 Yash
+// GitHub: https://github.com/yashcodex121/yash-go-bot
+// SPDX-License-Identifier: MIT
+
 // Package telegram wires the gotd MTProto clients to the music player.
 //
 // Two accounts can be used:

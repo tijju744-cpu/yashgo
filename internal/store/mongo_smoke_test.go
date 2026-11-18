@@ -1,3 +1,10 @@
+// Yash Go Music Bot
+// File: internal/store/mongo_smoke_test.go
+// Created by Yash
+// Copyright (c) 2026 Yash
+// GitHub: https://github.com/yashcodex121/yash-go-bot
+// SPDX-License-Identifier: MIT
+
 package store
 
 import (

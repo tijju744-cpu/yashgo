@@ -1,3 +1,10 @@
+// Yash Go Music Bot
+// File: internal/config/config.go
+// Created by Yash
+// Copyright (c) 2026 Yash
+// GitHub: https://github.com/yashcodex121/yash-go-bot
+// SPDX-License-Identifier: MIT
+
 // Package config loads and validates the bot configuration from the
 // environment, optionally seeded from a .env file.
 package config
