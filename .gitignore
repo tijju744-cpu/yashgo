@@ -1,0 +1,33 @@
+# secrets / local config
+.env
+.env.*
+!.env.example
+
+# authorised Telegram session — never commit this
+session.json
+bot-session.json
+session*.json
+data/*.json.tmp
+
+# runtime data
+data/
+logs/
+*.log
+
+# machine-specific files
+Documents/
+
+# build output
+/bin/
+/dist/
+musicbot
+musicbot.exe
+
+# editor / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# project-local toolchain (downloaded for verification only)
+.tools/

@@ -1,0 +1,175 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"strings"
+
+	"github.com/gotd/td/tg"
+)
+
+const maxMessageLength = 3800
+
+// reply sends text into the chat, optionally as a reply to replyTo.
+func (b *Bot) reply(ctx context.Context, peer tg.InputPeerClass, replyTo int, text string) int {
+	api := b.commandAPI()
+	if api == nil || peer == nil || strings.TrimSpace(text) == "" {
+		return 0
+	}
+	if len(text) > maxMessageLength {
+		text = text[:maxMessageLength] + "…"
+	}
+	id, err := sendMessage(ctx, api, peer, replyTo, text)
+	if err == nil {
+		return id
+	}
+	// A stale MTProto access hash gives CHANNEL_INVALID; the HTTP Bot API only
+	// needs the numeric chat id, so retry there instead of staying silent.
+	if chatID := chatIDOfInputPeer(peer); chatID != 0 && b.apiSender != nil {
+		if apiErr := b.apiSender.sendText(ctx, chatID, text, replyTo, "", nil); apiErr == nil {
+			return 0
+		} else {
+			b.log.Warn("could not send chat message", "err", apiErr)
+			return 0
+		}
+	}
+	b.log.Warn("could not send chat message", "err", err)
+	return 0
+}
+
+// chatIDOfInputPeer maps an input peer to the numeric id the Bot API expects.
+func chatIDOfInputPeer(peer tg.InputPeerClass) int64 {
+	switch p := peer.(type) {
+	case *tg.InputPeerChannel:
+		return -(1000000000000 + p.ChannelID)
+	case *tg.InputPeerChat:
+		return -p.ChatID
+	case *tg.InputPeerUser:
+		return p.UserID
+	}
+	return 0
+}
+
+func sendMessage(ctx context.Context, api *tg.Client, peer tg.InputPeerClass, replyTo int, text string) (int, error) {
+	req := &tg.MessagesSendMessageRequest{
+		Peer:     peer,
+		Message:  text,
+		RandomID: rand.Int63(), //nolint:gosec // message de-duplication id
+	}
+	if replyTo != 0 {
+		req.ReplyTo = &tg.InputReplyToMessage{ReplyToMsgID: replyTo}
+	}
+	updates, err := api.MessagesSendMessage(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	return messageIDOf(updates), nil
+}
+
+func messageIDOf(updates tg.UpdatesClass) int {
+	switch u := updates.(type) {
+	case *tg.Updates:
+		for _, upd := range u.Updates {
+			if m, ok := upd.(*tg.UpdateNewMessage); ok {
+				if msg, ok := m.Message.(*tg.Message); ok {
+					return msg.ID
+				}
+			}
+			if m, ok := upd.(*tg.UpdateNewChannelMessage); ok {
+				if msg, ok := m.Message.(*tg.Message); ok {
+					return msg.ID
+				}
+			}
+		}
+	case *tg.UpdatesCombined:
+		for _, upd := range u.Updates {
+			if m, ok := upd.(*tg.UpdateNewMessage); ok {
+				if msg, ok := m.Message.(*tg.Message); ok {
+					return msg.ID
+				}
+			}
+			if m, ok := upd.(*tg.UpdateNewChannelMessage); ok {
+				if msg, ok := m.Message.(*tg.Message); ok {
+					return msg.ID
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// chatIDOf maps a peer to the id used for per-chat settings.
+func chatIDOf(peer tg.PeerClass) int64 {
+	switch p := peer.(type) {
+	case *tg.PeerChannel:
+		return p.ChannelID
+	case *tg.PeerChat:
+		return p.ChatID
+	case *tg.PeerUser:
+		return p.UserID
+	}
+	return 0
+}
+
+func userIDOf(peer tg.PeerClass) int64 {
+	if p, ok := peer.(*tg.PeerUser); ok {
+		return p.UserID
+	}
+	return 0
+}
+
+// inputPeer turns an update peer into an input peer using the update entities.
+// A missing access hash is not fatal: the reply path falls back to the HTTP Bot
+// API, which only needs the numeric chat id.
+func inputPeer(e tg.Entities, peer tg.PeerClass) (tg.InputPeerClass, error) {
+	switch p := peer.(type) {
+	case *tg.PeerChannel:
+		if channel, ok := e.Channels[p.ChannelID]; ok && channel != nil {
+			return &tg.InputPeerChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash}, nil
+		}
+		return &tg.InputPeerChannel{ChannelID: p.ChannelID}, nil
+	case *tg.PeerChat:
+		return &tg.InputPeerChat{ChatID: p.ChatID}, nil
+	case *tg.PeerUser:
+		if user, ok := e.Users[p.UserID]; ok && user != nil {
+			return &tg.InputPeerUser{UserID: user.ID, AccessHash: user.AccessHash}, nil
+		}
+		return &tg.InputPeerUser{UserID: p.UserID}, nil
+	}
+	return nil, errors.New("unsupported peer type")
+}
+
+// parseCommand splits "/name@assistant args" into name and arguments.
+func (b *Bot) parseCommand(text string) (name, args string, ok bool) {
+	text = strings.TrimSpace(text)
+	if text == "" || !strings.HasPrefix(text, b.cfg.Prefix) {
+		return "", "", false
+	}
+	text = strings.TrimPrefix(text, b.cfg.Prefix)
+	if text == "" {
+		return "", "", false
+	}
+	head, rest, _ := strings.Cut(text, " ")
+	head = strings.ToLower(strings.TrimSpace(head))
+	if at := strings.Index(head, "@"); at >= 0 {
+		mention := head[at+1:]
+		if self := b.commandSelf(); self != nil && self.Username != "" && !strings.EqualFold(mention, self.Username) {
+			return "", "", false
+		}
+		head = head[:at]
+	}
+	if head == "" {
+		return "", "", false
+	}
+	return head, strings.TrimSpace(rest), true
+}
+
+// formatTrackLine is one queue entry.
+func formatTrackLine(index int, name, duration string) string {
+	if duration == "" {
+		duration = "live"
+	}
+	return fmt.Sprintf("%d. %s [%s]", index, name, duration)
+}

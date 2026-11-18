@@ -1,0 +1,136 @@
+// Package store persists per-chat configuration (volume, 24/7 mode, logging,
+// loop mode) either in MongoDB or in a JSON file.
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"gomusicbot/internal/config"
+)
+
+// Chat is the stored configuration of one chat.
+type Chat struct {
+	Volume        int    `json:"volume,omitempty" bson:"volume,omitempty"`
+	Stay247       bool   `json:"stay_247,omitempty" bson:"stay_247,omitempty"`
+	LogEnabled    bool   `json:"log_enabled,omitempty" bson:"log_enabled,omitempty"`
+	Loop          string `json:"loop,omitempty" bson:"loop,omitempty"`
+	PlayAdminOnly bool   `json:"play_admin_only,omitempty" bson:"play_admin_only,omitempty"`
+	// AuthUsers may use admin commands without group admin rights.
+	AuthUsers []int64 `json:"auth_users,omitempty" bson:"auth_users,omitempty"`
+	// Lang is the chat language tag (only "en" is supported today).
+	Lang string `json:"lang,omitempty" bson:"lang,omitempty"`
+	// ChannelPlay auto-streams from this channel when the queue is empty.
+	ChannelPlay  string `json:"channel_play,omitempty" bson:"channel_play,omitempty"`
+	Filter       string `json:"filter,omitempty" bson:"filter,omitempty"`
+	TracksPlayed int    `json:"tracks_played,omitempty" bson:"tracks_played,omitempty"`
+}
+
+// Store is the settings backend.
+type Store interface {
+	Get(chatID int64) Chat
+	Update(chatID int64, mutate func(*Chat)) error
+	IncPlayed(chatID int64)
+	Close(ctx context.Context) error
+	// Name reports the active backend, used in logs.
+	Name() string
+}
+
+// Open picks MongoDB when MONGODB_URI is set, otherwise a JSON file.
+func Open(cfg *config.Config, log *slog.Logger) (Store, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if strings.TrimSpace(cfg.MongoURI) != "" {
+		return newMongoStore(cfg.MongoURI, cfg.MongoDatabase, log)
+	}
+	return newJSONStore(cfg.DataFile, log)
+}
+
+// ── JSON backend ─────────────────────────────────────────────
+
+type jsonStore struct {
+	mu   sync.RWMutex
+	path string
+	log  *slog.Logger
+	data map[int64]Chat
+}
+
+func newJSONStore(path string, log *slog.Logger) (*jsonStore, error) {
+	s := &jsonStore{path: path, log: log, data: map[int64]Chat{}}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *jsonStore) Name() string { return "json:" + s.path }
+
+func (s *jsonStore) load() error {
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("store: read %s: %w", s.path, err)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, &s.data); err != nil {
+		return fmt.Errorf("store: parse %s: %w", s.path, err)
+	}
+	if s.data == nil {
+		s.data = map[int64]Chat{}
+	}
+	return nil
+}
+
+func (s *jsonStore) Get(chatID int64) Chat {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data[chatID]
+}
+
+func (s *jsonStore) Update(chatID int64, mutate func(*Chat)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	chat := s.data[chatID]
+	mutate(&chat)
+	if s.data == nil {
+		s.data = map[int64]Chat{}
+	}
+	s.data[chatID] = chat
+	return s.saveLocked()
+}
+
+func (s *jsonStore) IncPlayed(chatID int64) {
+	if err := s.Update(chatID, func(c *Chat) { c.TracksPlayed++ }); err != nil && s.log != nil {
+		s.log.Warn("could not persist play counter", "err", err)
+	}
+}
+
+func (s *jsonStore) Close(context.Context) error { return nil }
+
+func (s *jsonStore) saveLocked() error {
+	if dir := filepath.Dir(s.path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("store: mkdir: %w", err)
+		}
+	}
+	raw, err := json.MarshalIndent(s.data, "", "  ")
+	if err != nil {
+		return fmt.Errorf("store: encode: %w", err)
+	}
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		return fmt.Errorf("store: write: %w", err)
+	}
+	return os.Rename(tmp, s.path)
+}

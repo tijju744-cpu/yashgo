@@ -1,0 +1,11 @@
+services:
+  musicbot:
+    build: .
+    container_name: tg-musicbot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+    # The assistant needs a direct route to Telegram's voice servers.
+    network_mode: host
