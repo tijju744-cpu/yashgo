@@ -184,6 +184,9 @@ func (b *Bot) helpMarkup() tg.ReplyMarkupClass {
 			{Text: voiceButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("voice")}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
+			{Text: "• ᴏᴡɴᴇʀ •", Type: &tg.InlineButtonTypeCallback{Data: []byte("owner")}},
+		}},
+		{Buttons: []tg.KeyboardInlineButton{
 			{Text: backButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("start")}},
 		}},
 	}}
@@ -216,6 +219,7 @@ func (b *Bot) helpMarkupJSON() map[string]any {
 			{"text": audioButtonText, "callback_data": "audio"},
 			{"text": voiceButtonText, "callback_data": "voice"},
 		},
+		{{"text": "• ᴏᴡɴᴇʀ •", "callback_data": "owner"}},
 		{{"text": backButtonText, "callback_data": "start"}},
 	}}
 }
@@ -234,6 +238,9 @@ func (b *Bot) categoryMarkupJSON() map[string]any {
 // the HTTP Bot API when the peer's access hash is unusable.
 func (b *Bot) sendStyled(ctx context.Context, peer tg.InputPeerClass, replyTo int, text string, markup tg.ReplyMarkupClass, markupJSON map[string]any) error {
 	api := b.commandAPI()
+	if api == nil {
+		api = b.assistantAPIClient()
+	}
 	if api == nil || peer == nil {
 		return errors.New("no api or peer")
 	}
@@ -335,6 +342,10 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 	}
 
 	peer := b.callbackPeer(q)
+	if strings.HasPrefix(data, "mood:") {
+		b.handleMoodCallback(ctx, e, q, peer, data, answer)
+		return nil
+	}
 	switch data {
 	case "help":
 		if !b.spam.allowCallback(q.UserID, data) {
@@ -392,6 +403,79 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 	case "close":
 		answer("Closed")
 		b.deleteBotMessage(ctx, peer, q.MsgID)
+	case "owner":
+		if !b.isOwnerID(q.UserID) {
+			answer("Owner and sudo users only")
+			return nil
+		}
+		if peer == nil {
+			answer("Could not open here")
+			return nil
+		}
+		answer("Owner commands")
+		if err := b.editCard(ctx, peer, q.MsgID, b.ownerHelpText(), b.categoryMarkup(), b.categoryMarkupJSON()); err != nil {
+			b.log.Warn("could not open owner menu", "user", q.UserID, "err", err)
+		}
+	case "np:toggle", "np:queue", "np:skip":
+		if !b.spam.allowCallback(q.UserID, data) {
+			answer("Please wait a moment")
+			return nil
+		}
+		if peer == nil {
+			answer("Could not find this chat")
+			return nil
+		}
+		chatID := chatIDOf(q.Peer)
+		player := b.manager.Get(chatID)
+		if player == nil {
+			answer("Nothing is playing")
+			return nil
+		}
+		if data == "np:queue" {
+			queue := player.QueueSnapshot()
+			if len(queue) == 0 {
+				answer("Queue is empty")
+			} else {
+				answer(fmt.Sprintf("Up next: %s", truncateText(oneLine(queue[0].Title), 120)))
+			}
+			return nil
+		}
+
+		name := ""
+		if user, ok := e.Users[q.UserID]; ok && user != nil {
+			name = strings.TrimSpace(user.FirstName + " " + user.LastName)
+			if name == "" {
+				name = user.Username
+			}
+		}
+		c := &cmdCtx{
+			ctx:      ctx,
+			msg:      &tg.Message{PeerID: q.Peer},
+			peer:     peer,
+			userID:   q.UserID,
+			userName: name,
+			chatID:   chatID,
+		}
+		if !b.isAdmin(c) {
+			answer("Only chat admins can control playback")
+			return nil
+		}
+		switch data {
+		case "np:toggle":
+			if _, ok := player.Current(); !ok {
+				answer("Nothing is playing")
+			} else if player.TogglePause() {
+				answer("Paused")
+			} else {
+				answer("Resumed")
+			}
+		case "np:skip":
+			if _, err := player.Skip(1); err != nil {
+				answer("Could not skip: " + err.Error())
+			} else {
+				answer("Skipped")
+			}
+		}
 	default:
 		answer("Unknown action")
 	}

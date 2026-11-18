@@ -1,6 +1,10 @@
 package music
 
-import "time"
+import (
+	"net/url"
+	"strings"
+	"time"
+)
 
 // Track is one queue entry.
 type Track struct {
@@ -10,8 +14,54 @@ type Track struct {
 	Uploader      string
 	Thumbnail     string
 	Live          bool
+	Video         bool
 	RequesterID   int64
 	RequesterName string
+}
+
+func trackKey(t Track) string {
+	rawURL := strings.TrimSpace(t.URL)
+	if rawURL != "" {
+		if parsed, err := url.Parse(rawURL); err == nil && parsed.Host != "" {
+			host := strings.ToLower(parsed.Hostname())
+			if host == "youtu.be" {
+				if id := strings.Trim(parsed.Path, "/"); id != "" {
+					return "youtube:" + id
+				}
+			}
+			if host == "youtube.com" || strings.HasSuffix(host, ".youtube.com") {
+				if id := parsed.Query().Get("v"); id != "" {
+					return "youtube:" + id
+				}
+				parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+				if len(parts) == 2 && (parts[0] == "shorts" || parts[0] == "embed" || parts[0] == "live") {
+					return "youtube:" + parts[1]
+				}
+			}
+
+			parsed.Scheme = strings.ToLower(parsed.Scheme)
+			parsed.Host = strings.ToLower(parsed.Host)
+			parsed.Fragment = ""
+			query := parsed.Query()
+			query.Del("si")
+			query.Del("feature")
+			for key := range query {
+				if strings.HasPrefix(strings.ToLower(key), "utm_") {
+					query.Del(key)
+				}
+			}
+			parsed.RawQuery = query.Encode()
+			parsed.Path = strings.TrimSuffix(parsed.Path, "/")
+			return parsed.String()
+		}
+		return rawURL
+	}
+
+	title := strings.ToLower(strings.Join(strings.Fields(t.Title), " "))
+	if title == "" {
+		return ""
+	}
+	return "title:" + title
 }
 
 // FormatDuration renders a duration as m:ss or h:mm:ss.

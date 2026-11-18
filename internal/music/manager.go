@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/telegram/calls"
+	"github.com/gotd/td/tg"
 )
 
 // JoinFunc joins the group call of a chat, returning the live call handle.
@@ -58,11 +59,22 @@ func (m *Manager) Players() []*Player {
 // Ensure returns a live player for the chat, joining the voice chat through
 // join when needed.
 func (m *Manager) Ensure(ctx context.Context, chat ChatInfo, join JoinFunc) (*Player, error) {
-	if existing := m.Get(chat.ID); existing != nil && !existing.Closed() {
-		return existing, nil
-	}
 	if chat.Call == nil {
 		return nil, errors.New("no voice chat is active in this group")
+	}
+
+	m.mu.Lock()
+	existing := m.players[chat.ID]
+	if existing != nil && !existing.Closed() && sameGroupCall(existing.Chat().Call, chat.Call) {
+		m.mu.Unlock()
+		return existing, nil
+	}
+	if existing != nil {
+		delete(m.players, chat.ID)
+	}
+	m.mu.Unlock()
+	if existing != nil {
+		existing.Close("voice chat changed")
 	}
 
 	gc, err := join(ctx)
@@ -75,20 +87,30 @@ func (m *Manager) Ensure(ctx context.Context, chat ChatInfo, join JoinFunc) (*Pl
 	})
 
 	m.mu.Lock()
-	if existing, ok := m.players[chat.ID]; ok && !existing.Closed() {
-		m.mu.Unlock()
-		go func() {
-			leaveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			_ = gc.Leave(leaveCtx)
-		}()
-		return existing, nil
+	if existing = m.players[chat.ID]; existing != nil && !existing.Closed() {
+		if sameGroupCall(existing.Chat().Call, chat.Call) {
+			m.mu.Unlock()
+			go func() {
+				leaveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = gc.Leave(leaveCtx)
+			}()
+			return existing, nil
+		}
+		delete(m.players, chat.ID)
 	}
 	m.players[chat.ID] = p
 	m.mu.Unlock()
+	if existing != nil {
+		existing.Close("voice chat changed")
+	}
 
 	p.start()
 	return p, nil
+}
+
+func sameGroupCall(a, b *tg.InputGroupCall) bool {
+	return a != nil && b != nil && a.ID == b.ID && a.AccessHash == b.AccessHash
 }
 
 func (m *Manager) remove(chatID int64, p *Player) {

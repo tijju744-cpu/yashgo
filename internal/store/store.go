@@ -1,5 +1,5 @@
-// Package store persists per-chat configuration (volume, 24/7 mode, logging,
-// loop mode) either in MongoDB or in a JSON file.
+// Package store persists per-chat settings, registered chat IDs and owner sudo
+// IDs either in MongoDB or in a JSON file.
 package store
 
 import (
@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 
@@ -19,6 +20,8 @@ import (
 type Chat struct {
 	Volume        int    `json:"volume,omitempty" bson:"volume,omitempty"`
 	Stay247       bool   `json:"stay_247,omitempty" bson:"stay_247,omitempty"`
+	AutoPlay      bool   `json:"auto_play,omitempty" bson:"auto_play,omitempty"`
+	MoodEnabled   bool   `json:"mood_enabled,omitempty" bson:"mood_enabled,omitempty"`
 	LogEnabled    bool   `json:"log_enabled,omitempty" bson:"log_enabled,omitempty"`
 	Loop          string `json:"loop,omitempty" bson:"loop,omitempty"`
 	PlayAdminOnly bool   `json:"play_admin_only,omitempty" bson:"play_admin_only,omitempty"`
@@ -36,6 +39,10 @@ type Chat struct {
 type Store interface {
 	Get(chatID int64) Chat
 	Update(chatID int64, mutate func(*Chat)) error
+	RegisterChat(chatID int64) error
+	ChatIDs() []int64
+	SudoIDs() []int64
+	SetSudoIDs(ids []int64) error
 	IncPlayed(chatID int64)
 	Close(ctx context.Context) error
 	// Name reports the active backend, used in logs.
@@ -96,6 +103,59 @@ func (s *jsonStore) Get(chatID int64) Chat {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.data[chatID]
+}
+
+func (s *jsonStore) ChatIDs() []int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ids := make([]int64, 0, len(s.data))
+	for id := range s.data {
+		if id != 0 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+func (s *jsonStore) RegisterChat(chatID int64) error {
+	if chatID == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.data[chatID]; exists {
+		return nil
+	}
+	s.data[chatID] = Chat{}
+	if err := s.saveLocked(); err != nil {
+		delete(s.data, chatID)
+		return err
+	}
+	return nil
+}
+
+func (s *jsonStore) SudoIDs() []int64 {
+	// Chat ID 0 is reserved for bot-wide settings such as the sudo list.
+	return append([]int64(nil), s.Get(0).AuthUsers...)
+}
+
+func (s *jsonStore) SetSudoIDs(ids []int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old, existed := s.data[0]
+	chat := old
+	chat.AuthUsers = append([]int64(nil), ids...)
+	s.data[0] = chat
+	if err := s.saveLocked(); err != nil {
+		if existed {
+			s.data[0] = old
+		} else {
+			delete(s.data, 0)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *jsonStore) Update(chatID int64, mutate func(*Chat)) error {

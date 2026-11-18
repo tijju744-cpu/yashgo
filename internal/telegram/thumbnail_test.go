@@ -1,0 +1,64 @@
+package telegram
+
+import (
+	"net/url"
+	"testing"
+)
+
+func TestTrustedThumbnailURL(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want bool
+	}{
+		{raw: "https://i.ytimg.com/vi/video/default.jpg", want: true},
+		{raw: "https://f4.bcbits.com/img/a.jpg", want: true},
+		{raw: "http://i.ytimg.com/vi/video/default.jpg", want: false},
+		{raw: "https://i.ytimg.com.evil.example/image.jpg", want: false},
+		{raw: "https://i.ytimg.com:8080/image.jpg", want: false},
+		{raw: "https://user@i.ytimg.com/image.jpg", want: false},
+		{raw: "https://127.0.0.1/image.jpg", want: false},
+	}
+	for _, test := range tests {
+		parsed, err := url.Parse(test.raw)
+		if err != nil {
+			t.Fatalf("parse test URL %q: %v", test.raw, err)
+		}
+		if got := trustedThumbnailURL(parsed); got != test.want {
+			t.Errorf("trustedThumbnailURL(%q) = %t, want %t", test.raw, got, test.want)
+		}
+	}
+}
+
+func TestYouTubeThumbnailURL(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "https://youtu.be/AbCdEf12345?t=10", want: "https://i.ytimg.com/vi/AbCdEf12345/maxresdefault.jpg"},
+		{raw: "https://www.youtube.com/watch?v=AbCdEf12345", want: "https://i.ytimg.com/vi/AbCdEf12345/maxresdefault.jpg"},
+		{raw: "https://youtube.com/shorts/AbCdEf12345", want: "https://i.ytimg.com/vi/AbCdEf12345/maxresdefault.jpg"},
+		{raw: "https://example.com/watch?v=AbCdEf12345", want: ""},
+		{raw: "https://youtube.com/watch?v=invalid", want: ""},
+	}
+	for _, test := range tests {
+		if got := youtubeThumbnailURL(test.raw); got != test.want {
+			t.Errorf("youtubeThumbnailURL(%q) = %q, want %q", test.raw, got, test.want)
+		}
+	}
+}
+
+func TestYouTubeThumbnailURLsPreferHD(t *testing.T) {
+	got := youtubeThumbnailURLs("https://youtu.be/AbCdEf12345")
+	want := []string{
+		"https://i.ytimg.com/vi/AbCdEf12345/maxresdefault.jpg",
+		"https://i.ytimg.com/vi/AbCdEf12345/hqdefault.jpg",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("thumbnail candidates = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("thumbnail candidate %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}

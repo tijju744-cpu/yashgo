@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -87,6 +88,72 @@ func (s *mongoStore) Get(chatID int64) Chat {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cache[chatID]
+}
+
+func (s *mongoStore) ChatIDs() []int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ids := make([]int64, 0, len(s.cache))
+	for id := range s.cache {
+		if id != 0 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+func (s *mongoStore) RegisterChat(chatID int64) error {
+	if chatID == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	if _, exists := s.cache[chatID]; exists {
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := s.coll.UpdateOne(ctx,
+		bson.M{"_id": chatID},
+		bson.M{"$setOnInsert": bson.M{"volume": 0}},
+		options.Update().SetUpsert(true),
+	)
+	if err != nil {
+		return fmt.Errorf("mongo: register chat %d: %w", chatID, err)
+	}
+	s.mu.Lock()
+	if _, exists := s.cache[chatID]; !exists {
+		s.cache[chatID] = Chat{}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *mongoStore) SudoIDs() []int64 {
+	return append([]int64(nil), s.Get(0).AuthUsers...)
+}
+
+func (s *mongoStore) SetSudoIDs(ids []int64) error {
+	copied := append([]int64(nil), ids...)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := s.coll.UpdateOne(ctx,
+		bson.M{"_id": int64(0)},
+		bson.M{"$set": bson.M{"auth_users": copied}},
+		options.Update().SetUpsert(true),
+	)
+	if err != nil {
+		return fmt.Errorf("mongo: save sudo users: %w", err)
+	}
+	s.mu.Lock()
+	chat := s.cache[0]
+	chat.AuthUsers = copied
+	s.cache[0] = chat
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *mongoStore) Update(chatID int64, mutate func(*Chat)) error {

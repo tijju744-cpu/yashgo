@@ -1,0 +1,241 @@
+package telegram
+
+import (
+	"context"
+	"fmt"
+	"gomusicbot/internal/music"
+	"gomusicbot/internal/store"
+	"strings"
+	"time"
+)
+
+func (b *Bot) cmdPlay(c *cmdCtx, args string) {
+	b.cmdPlayMode(c, args, false)
+}
+
+func (b *Bot) cmdVPlay(c *cmdCtx, args string) {
+	b.cmdPlayMode(c, args, true)
+}
+
+func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
+	if args == "" {
+		command := "play"
+		if video {
+			command = "vplay"
+		}
+		b.say(c, "❓ Usage: "+b.cfg.Prefix+command+" <song name or YouTube/SoundCloud link>")
+		return
+	}
+	if !b.adminPlayAllowed(c) {
+		return
+	}
+	endPlayRequest := b.beginPlayRequest(c.chatID)
+	defer endPlayRequest()
+
+	b.say(c, "🔎 Searching: "+args)
+
+	// Join the voice chat while the search runs so playback can start at once.
+	type prep struct {
+		p       *music.Player
+		created bool
+		err     error
+	}
+	prepCh := make(chan prep, 1)
+	go func() {
+		p, created, err := b.ensurePlayer(c)
+		prepCh <- prep{p: p, created: created, err: err}
+	}()
+
+	resolveCtx, cancel := context.WithTimeout(c.ctx, 90*time.Second)
+	defer cancel()
+	// A text search should queue only its best match; URL playlists still
+	// resolve all of their entries regardless of this search-result limit.
+	infos, err := b.yt.Resolve(resolveCtx, args, 1)
+	if err != nil {
+		b.say(c, "❌ Could not resolve: "+err.Error())
+		return
+	}
+
+	tracks := make([]music.Track, 0, len(infos))
+	for _, info := range infos {
+		tracks = append(tracks, music.Track{
+			Title:         info.Title,
+			URL:           info.WebpageURL,
+			Duration:      info.Duration,
+			Uploader:      info.Uploader,
+			Thumbnail:     info.Thumbnail,
+			Live:          info.Live,
+			Video:         video,
+			RequesterID:   c.userID,
+			RequesterName: c.userName,
+		})
+	}
+
+	joined := <-prepCh
+	if joined.err != nil {
+		b.say(c, "❌ "+joined.err.Error())
+		return
+	}
+	p, created := joined.p, joined.created
+	if mode, ok := music.ParseLoopMode(b.store.Get(c.chatID).Loop); ok {
+		p.SetLoop(mode)
+	}
+
+	added, err := p.Enqueue(tracks)
+	if err != nil {
+		b.say(c, fmt.Sprintf("⚠️ Queue is full (%d tracks). %d tracks added.", b.cfg.MaxQueueSize, added))
+		return
+	}
+	if added == 0 && len(tracks) > 0 {
+		b.say(c, "ℹ️ This song is already playing or queued.")
+		return
+	}
+	if created {
+		b.audit(c.chatID, "🔊 Assistant joined the voice chat")
+	}
+
+	switch {
+	case added == 1:
+		t := tracks[0]
+		b.say(c, fmt.Sprintf("➕ Added to queue: %s [%s]", t.Title, trackDuration(t)))
+	case added > 1:
+		b.say(c, fmt.Sprintf("➕ %d tracks added to the queue (playlist).", added))
+	}
+}
+
+// cmdLofi starts a lofi radio stream (24/7 live) or a "lofi <mood>" search.
+func (b *Bot) cmdLofi(c *cmdCtx, args string) {
+	if !b.adminPlayAllowed(c) {
+		return
+	}
+	target := b.cfg.LofiURL
+	label := "lofi radio (24/7)"
+	if mood := strings.TrimSpace(args); mood != "" {
+		target = "lofi " + mood
+		label = "lofi: " + mood
+	}
+	b.say(c, "🎧 Lofi mode on — loading "+label+"…")
+
+	ctx, cancel := context.WithTimeout(c.ctx, 120*time.Second)
+	defer cancel()
+	infos, err := b.yt.Resolve(ctx, target, 1)
+	if err != nil {
+		b.say(c, "❌ Lofi load failed: "+err.Error())
+		return
+	}
+	if len(infos) == 0 {
+		b.say(c, "❌ No lofi stream found.")
+		return
+	}
+	info := infos[0]
+
+	p, created, err := b.ensurePlayer(c)
+	if err != nil {
+		b.say(c, "❌ "+err.Error())
+		return
+	}
+	track := music.Track{
+		Title:         info.Title,
+		URL:           info.WebpageURL,
+		Duration:      info.Duration,
+		Uploader:      info.Uploader,
+		Thumbnail:     info.Thumbnail,
+		Live:          info.Live,
+		RequesterID:   c.userID,
+		RequesterName: c.userName,
+	}
+	if _, err := p.Enqueue([]music.Track{track}); err != nil {
+		b.say(c, "⚠️ "+err.Error())
+		return
+	}
+	// A lofi radio loops forever instead of ending with one track.
+	p.SetLoop(music.LoopTrack)
+	if created {
+		b.audit(c.chatID, "🔊 Assistant joined the voice chat")
+	}
+}
+
+func (b *Bot) cmdSearch(c *cmdCtx, args string) {
+	if args == "" {
+		b.say(c, "❓ Usage: "+b.cfg.Prefix+"search <query>")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 60*time.Second)
+	defer cancel()
+	infos, err := b.yt.Search(ctx, args, b.cfg.SearchResults)
+	if err != nil {
+		b.say(c, "❌ Search fail: "+err.Error())
+		return
+	}
+	lines := []string{"🔎 Results for: " + args}
+	for i, info := range infos {
+		lines = append(lines, formatTrackLine(i+1, info.Title, music.FormatDuration(info.Duration)))
+	}
+	lines = append(lines, "", "To play: "+b.cfg.Prefix+"play <exact title or link>")
+	b.say(c, strings.Join(lines, "\n"))
+}
+
+// cmdPlayForce drops the current stream and queue, then plays the request.
+func (b *Bot) cmdPlayForce(c *cmdCtx, args string) {
+	b.cmdPlayForceMode(c, args, false)
+}
+
+func (b *Bot) cmdVPlayForce(c *cmdCtx, args string) {
+	b.cmdPlayForceMode(c, args, true)
+}
+
+func (b *Bot) cmdPlayForceMode(c *cmdCtx, args string, video bool) {
+	if strings.TrimSpace(args) == "" {
+		command := "playforce"
+		if video {
+			command = "vplayforce"
+		}
+		b.say(c, "❓ Usage: "+b.cfg.Prefix+command+" <song name or link>")
+		return
+	}
+	if p := b.manager.Get(c.chatID); p != nil && !p.Closed() {
+		_, _ = p.Stop()
+		b.stopVideoPresentation(c.chatID)
+		b.say(c, "⚡ Force play — current stream stopped.")
+	}
+	b.cmdPlayMode(c, args, video)
+}
+
+// channelPlayURL turns a stored channel id, handle or link into a videos URL.
+func channelPlayURL(id string) string {
+	switch {
+	case id == "":
+		return ""
+	case strings.HasPrefix(id, "http://"), strings.HasPrefix(id, "https://"):
+		return id
+	case strings.HasPrefix(id, "@"):
+		return "https://www.youtube.com/" + id + "/videos"
+	default:
+		return "https://www.youtube.com/channel/" + id + "/videos"
+	}
+}
+
+// cmdChannelPlay connects a channel so it streams whenever the queue is empty.
+func (b *Bot) cmdChannelPlay(c *cmdCtx, args string) {
+	if !b.requireAdmin(c) {
+		return
+	}
+	arg := strings.TrimSpace(args)
+	if arg == "" {
+		current := b.store.Get(c.chatID).ChannelPlay
+		if current == "" {
+			current = "disabled"
+		}
+		b.say(c, "📺 Channel play: "+current+"\nUsage: "+b.cfg.Prefix+"channelplay <channel id | @handle | url>  •  "+b.cfg.Prefix+"channelplay disable")
+		return
+	}
+	switch strings.ToLower(arg) {
+	case "disable", "off", "none":
+		_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.ChannelPlay = "" })
+		b.say(c, "📺 Channel play disabled.")
+		return
+	}
+	_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.ChannelPlay = arg })
+	b.say(c, "📺 Channel play connected: "+arg+"\n▸ New tracks stream automatically when the queue is empty.")
+	b.audit(c.chatID, "📺 channel play set: "+arg)
+}

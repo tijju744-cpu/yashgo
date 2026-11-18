@@ -15,6 +15,9 @@ const maxMessageLength = 3800
 // reply sends text into the chat, optionally as a reply to replyTo.
 func (b *Bot) reply(ctx context.Context, peer tg.InputPeerClass, replyTo int, text string) int {
 	api := b.commandAPI()
+	if api == nil {
+		api = b.assistantAPIClient()
+	}
 	if api == nil || peer == nil || strings.TrimSpace(text) == "" {
 		return 0
 	}

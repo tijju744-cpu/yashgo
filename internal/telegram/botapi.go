@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -64,6 +66,17 @@ func (s *botAPISender) sendText(ctx context.Context, chatID int64, text string, 
 	return s.post(ctx, "sendMessage", payload)
 }
 
+func (s *botAPISender) copyMessage(ctx context.Context, chatID, fromChatID int64, messageID int) error {
+	if s == nil || chatID == 0 || fromChatID == 0 || messageID == 0 {
+		return errors.New("bot api: missing token or message identifiers")
+	}
+	return s.post(ctx, "copyMessage", map[string]any{
+		"chat_id":      chatID,
+		"from_chat_id": fromChatID,
+		"message_id":   messageID,
+	})
+}
+
 // sendVideo posts a video by URL with a caption and optional inline markup.
 // Telegram fetches the URL itself, so nothing is downloaded by the bot.
 func (s *botAPISender) sendVideo(ctx context.Context, chatID int64, videoURL, caption string, replyTo int, parseMode string, markup any) error {
@@ -86,6 +99,63 @@ func (s *botAPISender) sendVideo(ctx context.Context, chatID int64, videoURL, ca
 		payload["reply_markup"] = markup
 	}
 	return s.post(ctx, "sendVideo", payload)
+}
+
+func (s *botAPISender) sendPhoto(ctx context.Context, chatID int64, photo []byte, caption string, markup any) error {
+	if s == nil || chatID == 0 || len(photo) == 0 {
+		return errors.New("bot api: no token, chat id or photo")
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	fields := map[string]string{
+		"chat_id": strconv.FormatInt(chatID, 10),
+		"caption": caption,
+	}
+	if markup != nil {
+		encoded, err := json.Marshal(markup)
+		if err != nil {
+			return fmt.Errorf("bot api: encode photo markup: %w", err)
+		}
+		fields["reply_markup"] = string(encoded)
+	}
+	for name, value := range fields {
+		if err := writer.WriteField(name, value); err != nil {
+			return fmt.Errorf("bot api: write photo field %s: %w", name, err)
+		}
+	}
+	part, err := writer.CreateFormFile("photo", "now-playing.png")
+	if err != nil {
+		return fmt.Errorf("bot api: create photo upload: %w", err)
+	}
+	if _, err := part.Write(photo); err != nil {
+		return fmt.Errorf("bot api: write photo upload: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("bot api: finish photo upload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"https://api.telegram.org/bot"+s.token+"/sendPhoto", &body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return err
+	}
+	if !result.OK {
+		return fmt.Errorf("bot api: %s (status %d)", result.Description, resp.StatusCode)
+	}
+	return nil
 }
 
 // editText rewrites a text message in place, keeping it where it is.
@@ -171,6 +241,38 @@ func (s *botAPISender) chatAdministrators(ctx context.Context, chatID int64) (ma
 		}
 	}
 	return ids, nil
+}
+
+func (s *botAPISender) createAssistantInvite(ctx context.Context, chatID int64) (string, error) {
+	if s == nil || chatID == 0 {
+		return "", errors.New("bot api: no token or chat id for assistant invite")
+	}
+	var result struct {
+		InviteLink string `json:"invite_link"`
+	}
+	err := s.call(ctx, "createChatInviteLink", map[string]any{
+		"chat_id":      chatID,
+		"name":         "assistant auto-join",
+		"expire_date":  time.Now().Add(5 * time.Minute).Unix(),
+		"member_limit": 1,
+	}, &result)
+	if err != nil {
+		return "", fmt.Errorf("bot api: create assistant invite: %w", err)
+	}
+	if strings.TrimSpace(result.InviteLink) == "" {
+		return "", errors.New("bot api: create assistant invite returned an empty link")
+	}
+	return result.InviteLink, nil
+}
+
+func (s *botAPISender) revokeAssistantInvite(ctx context.Context, chatID int64, inviteLink string) error {
+	if s == nil || chatID == 0 || strings.TrimSpace(inviteLink) == "" {
+		return errors.New("bot api: no token, chat id or invite link to revoke")
+	}
+	return s.post(ctx, "revokeChatInviteLink", map[string]any{
+		"chat_id":     chatID,
+		"invite_link": inviteLink,
+	})
 }
 
 // post calls a Bot API method and returns a non-nil error on failure.

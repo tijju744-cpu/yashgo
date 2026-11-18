@@ -37,6 +37,7 @@ type Config struct {
 	MongoDatabase string
 
 	Prefix  string
+	OwnerID int64
 	Admins  []int64
 	LogChat string
 	// LofiURL is what /lofi plays by default (a 24/7 lofi radio stream).
@@ -79,6 +80,7 @@ func Load() (*Config, error) {
 		MongoURI:         strings.TrimSpace(os.Getenv("MONGODB_URI")),
 		MongoDatabase:    envString("MONGODB_DB", "musicbot"),
 		Prefix:           envString("COMMAND_PREFIX", "/"),
+		OwnerID:          envInt64("OWNER_ID", 8488050150),
 		Admins:           envIntList("ADMINS"),
 		LogChat:          strings.TrimSpace(os.Getenv("LOG_CHAT")),
 		LofiURL:          envString("LOFI_URL", "https://www.youtube.com/@LofiGirl/live"),

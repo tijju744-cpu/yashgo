@@ -12,9 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,14 +19,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
-	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/calls"
 	"github.com/gotd/td/tg"
 
 	"gomusicbot/internal/config"
 	"gomusicbot/internal/music"
+	"gomusicbot/internal/presentation"
 	"gomusicbot/internal/store"
 	"gomusicbot/internal/ytdl"
 )
@@ -76,288 +72,25 @@ type Bot struct {
 	adminMu    sync.RWMutex
 	adminCache map[int64]adminCacheEntry
 
+	playRequestMu      sync.Mutex
+	playRequestCond    *sync.Cond
+	pendingPlayRequest map[int64]int
+
+	runMu            sync.Mutex
+	runCancel        context.CancelFunc
+	restartRequested atomic.Bool
+
+	broadcastMu     sync.Mutex
+	broadcasting    bool
+	broadcastCancel context.CancelFunc
+
+	lastTrackMu sync.RWMutex
+	lastTrack   map[int64]music.Track
+
+	presentationMu sync.Mutex
+	presentations  map[int64]*videoPresentationRun
+
 	closeOnce sync.Once
-}
-
-func deviceConfig() telegram.DeviceConfig {
-	return telegram.DeviceConfig{
-		DeviceModel:    "GoMusicBot",
-		SystemVersion:  "1.0",
-		AppVersion:     "1.0",
-		LangCode:       "en",
-		SystemLangCode: "en",
-	}
-}
-
-// New builds the bot. Connections start in Run.
-func New(cfg *config.Config, log *slog.Logger) (*Bot, error) {
-	st, err := store.Open(cfg, log.With("module", "store"))
-	if err != nil {
-		return nil, err
-	}
-	yt := ytdl.New(cfg.YTDLPPath, cfg.SearchResults, log.With("module", "ytdl"))
-
-	assistantDispatcher := tg.NewUpdateDispatcher()
-	b := &Bot{
-		cfg:                 cfg,
-		log:                 log,
-		store:               st,
-		yt:                  yt,
-		assistantDispatcher: assistantDispatcher,
-		cmdDispatcher:       tg.NewUpdateDispatcher(),
-		peers:               map[int64]*tg.Channel{},
-		logAPI:              newLogAPISender(cfg.BotToken, cfg.LogChat, log),
-		apiSender:           newBotAPISender(cfg.BotToken, log),
-		spam:                newSpamGuard(),
-		adminCache:          map[int64]adminCacheEntry{},
-	}
-
-	assistantStorage, err := b.assistantSessionStorage()
-	if err != nil {
-		return nil, err
-	}
-	b.assistantClient = telegram.NewClient(cfg.AppID, cfg.AppHash, telegram.Options{
-		SessionStorage: assistantStorage,
-		UpdateHandler:  assistantDispatcher,
-		Device:         deviceConfig(),
-	})
-
-	// The assistant dispatcher always feeds the peer cache so the assistant can
-	// resolve group access hashes for voice chat joining.
-	assistantDispatcher.OnNewMessage(b.onAssistantMessage)
-	assistantDispatcher.OnNewChannelMessage(b.onAssistantChannelMessage)
-
-	if cfg.BotToken != "" {
-		b.botClient = telegram.NewClient(cfg.AppID, cfg.AppHash, telegram.Options{
-			SessionStorage: &session.FileStorage{Path: cfg.BotSessionFile},
-			UpdateHandler:  b.cmdDispatcher,
-			Device:         deviceConfig(),
-		})
-		b.cmdDispatcher.OnNewMessage(b.onCommandMessage)
-		b.cmdDispatcher.OnNewChannelMessage(b.onCommandChannelMessage)
-		b.cmdDispatcher.OnBotCallbackQuery(b.onCallbackQuery)
-	}
-
-	b.manager = music.NewManager(log.With("module", "player"), yt, music.Options{
-		Volume:      cfg.DefaultVolume,
-		MaxQueue:    cfg.MaxQueueSize,
-		IdleTimeout: cfg.IdleTimeout,
-		FFmpegPath:  cfg.FFmpegPath,
-	}, b)
-	return b, nil
-}
-
-// assistantSessionStorage uses the session file when present, otherwise imports
-// a Telethon string session from ASSISTANT_SESSION.
-func (b *Bot) assistantSessionStorage() (session.Storage, error) {
-	file := &session.FileStorage{Path: b.cfg.SessionFile}
-	raw := strings.TrimSpace(b.cfg.AssistantSession)
-	if raw == "" {
-		return file, nil
-	}
-	if _, err := os.Stat(b.cfg.SessionFile); err == nil {
-		return file, nil
-	}
-	data, err := session.TelethonSession(raw)
-	if err != nil {
-		// Most session generators emit Pyrogram's format instead.
-		data, err = pyrogramSession(raw, b.cfg.AppID)
-		if err != nil {
-			return nil, fmt.Errorf("ASSISTANT_SESSION is not a valid Telethon/Pyrogram string session: %w", err)
-		}
-	}
-	if dir := filepath.Dir(b.cfg.SessionFile); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("create session directory: %w", err)
-		}
-	}
-	loader := session.Loader{Storage: file}
-	if err := loader.Save(context.Background(), data); err != nil {
-		return nil, fmt.Errorf("import ASSISTANT_SESSION: %w", err)
-	}
-	b.log.Info("imported ASSISTANT_SESSION into the session file", "path", b.cfg.SessionFile)
-	return file, nil
-}
-
-// Run starts the assistant and (optionally) the bot client until ctx ends.
-func (b *Bot) Run(ctx context.Context) error {
-	errCh := make(chan error, 2)
-
-	go func() { errCh <- b.runAssistant(ctx) }()
-
-	if b.hasBot() {
-		go b.keepBotOnline(ctx)
-	}
-
-	select {
-	case <-ctx.Done():
-		b.shutdown()
-		return nil
-	case err := <-errCh:
-		b.shutdown()
-		return err
-	}
-}
-
-func (b *Bot) shutdown() {
-	b.closeOnce.Do(func() {
-		b.log.Info("shutting down, leaving all voice chats")
-		b.manager.Shutdown()
-		closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if err := b.store.Close(closeCtx); err != nil {
-			b.log.Warn("could not close settings store", "err", err)
-		}
-	})
-}
-
-func (b *Bot) runAssistant(ctx context.Context) error {
-	return b.assistantClient.Run(ctx, func(ctx context.Context) error {
-		flow := auth.NewFlow(newAuthenticator(b.cfg, b.log), auth.SendCodeOptions{})
-		if err := b.assistantClient.Auth().IfNecessary(ctx, flow); err != nil {
-			return fmt.Errorf("assistant login: %w", err)
-		}
-
-		self, err := b.assistantClient.Self(ctx)
-		if err != nil {
-			return fmt.Errorf("load assistant account: %w", err)
-		}
-		api := b.assistantClient.API()
-		b.selfMu.Lock()
-		b.selfUser = self
-		b.selfMu.Unlock()
-		b.apiMu.Lock()
-		b.assistantAPI = api
-		b.apiMu.Unlock()
-
-		if b.startedAt.Load() == 0 {
-			b.startedAt.Store(time.Now().Unix())
-		}
-		b.log.Info("assistant online",
-			"id", self.ID,
-			"username", self.Username,
-			"mode", b.modeName(),
-			"store", b.store.Name(),
-		)
-
-		b.checkDependencies(ctx)
-		b.loadDialogs(ctx)
-		b.resolveLogPeer(ctx)
-		go b.watchLogPeer(ctx)
-		b.audit(0, fmt.Sprintf("🟢 music bot online (%s)", b.modeName()))
-		if b.cfg.JoinChat != 0 {
-			go b.joinChatOnStart(ctx)
-		}
-
-		<-ctx.Done()
-		return nil
-	})
-}
-
-func (b *Bot) runBot(ctx context.Context) error {
-	return b.botClient.Run(ctx, func(ctx context.Context) error {
-		if err := b.botLogin(ctx); err != nil {
-			return fmt.Errorf("bot login (check BOT_TOKEN and TG_APP_ID/TG_APP_HASH): %w", err)
-		}
-		self, err := b.botClient.Self(ctx)
-		if err != nil {
-			return fmt.Errorf("load bot account: %w", err)
-		}
-		api := b.botClient.API()
-		b.selfMu.Lock()
-		b.selfBot = self
-		b.selfMu.Unlock()
-		b.apiMu.Lock()
-		b.cmdAPI = api
-		b.apiMu.Unlock()
-
-		b.log.Info("bot online", "id", self.ID, "username", self.Username)
-		b.resolveLogPeer(ctx)
-		<-ctx.Done()
-		return nil
-	})
-}
-
-// botLogin authenticates the bot and rides out Telegram flood waits instead of
-// dropping to assistant-only mode.
-func (b *Bot) botLogin(ctx context.Context) error {
-	for attempt := 1; ; attempt++ {
-		_, err := b.botClient.Auth().Bot(ctx, b.cfg.BotToken)
-		if err == nil {
-			return nil
-		}
-		seconds, isFlood := floodWaitSeconds(err)
-		if !isFlood || attempt >= 4 {
-			return err
-		}
-		wait := time.Duration(seconds+2) * time.Second
-		if wait > 20*time.Minute {
-			wait = 20 * time.Minute
-		}
-		b.log.Warn("bot login flood-wait, waiting it out", "seconds", seconds, "attempt", attempt)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(wait):
-		}
-	}
-}
-
-// floodWaitSeconds extracts the wait from a FLOOD_WAIT error.
-func floodWaitSeconds(err error) (int, bool) {
-	if err == nil {
-		return 0, false
-	}
-	msg := err.Error()
-	idx := strings.Index(msg, "FLOOD_WAIT")
-	if idx < 0 {
-		return 0, false
-	}
-	rest := msg[idx+len("FLOOD_WAIT"):]
-	start := strings.IndexByte(rest, '(')
-	end := strings.IndexByte(rest, ')')
-	if start < 0 || end < start {
-		return 30, true
-	}
-	seconds, convErr := strconv.Atoi(strings.TrimSpace(rest[start+1 : end]))
-	if convErr != nil || seconds <= 0 {
-		return 30, true
-	}
-	return seconds, true
-}
-
-func (b *Bot) hasBot() bool {
-	b.modeMu.RLock()
-	defer b.modeMu.RUnlock()
-	return b.botClient != nil
-}
-
-func (b *Bot) modeName() string {
-	if b.hasBot() {
-		return "bot+assistant"
-	}
-	return "assistant only"
-}
-
-// keepBotOnline retries the bot connection; the assistant stays in the voice
-// chat but never sends chat messages.
-func (b *Bot) keepBotOnline(ctx context.Context) {
-	backoff := 10 * time.Second
-	for ctx.Err() == nil {
-		err := b.runBot(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		b.log.Error("bot account unavailable, retrying", "err", err, "retry_in", backoff)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		if backoff < 2*time.Minute {
-			backoff *= 2
-		}
-	}
 }
 
 func (b *Bot) commandAPI() *tg.Client {
@@ -412,24 +145,6 @@ func (b *Bot) commandSelf() *tg.User {
 		return b.selfBot
 	}
 	return b.selfUser
-}
-
-func (b *Bot) checkDependencies(ctx context.Context) {
-	checkCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-
-	if version, err := b.yt.Version(checkCtx); err != nil {
-		b.log.Warn("yt-dlp is not usable; /play will fail until it is installed", "path", b.cfg.YTDLPPath, "err", err)
-	} else {
-		b.log.Info("yt-dlp ready", "version", version)
-	}
-
-	path, err := exec.LookPath(b.cfg.FFmpegPath)
-	if err != nil {
-		b.log.Warn("ffmpeg is not usable; streaming will fail", "path", b.cfg.FFmpegPath, "err", err)
-		return
-	}
-	b.log.Info("ffmpeg ready", "path", path)
 }
 
 func (b *Bot) resolveLogPeer(ctx context.Context) {
@@ -523,17 +238,32 @@ func (b *Bot) getLogPeer() tg.InputPeerClass {
 
 // ── updates ─────────────────────────────────────────────────
 
-// onAssistantMessage caches peers and, in assistant-only mode, handles commands.
-// The assistant only feeds the peer cache; every command reply is sent by the
-// bot account so a chat never shows two different "bots" talking.
+// onAssistantMessage caches peers and chat IDs, and handles commands when no
+// bot account is configured.
 func (b *Bot) onAssistantMessage(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
 	b.cacheEntities(e)
-	return nil
+	m, ok := u.Message.(*tg.Message)
+	if !ok {
+		return nil
+	}
+	b.registerChat(m.PeerID)
+	if b.hasBot() {
+		return nil
+	}
+	return b.handleMessage(ctx, e, m)
 }
 
 func (b *Bot) onAssistantChannelMessage(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
 	b.cacheEntities(e)
-	return nil
+	m, ok := u.Message.(*tg.Message)
+	if !ok {
+		return nil
+	}
+	b.registerChat(m.PeerID)
+	if b.hasBot() {
+		return nil
+	}
+	return b.handleMessage(ctx, e, m)
 }
 
 func (b *Bot) onCommandMessage(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
@@ -679,6 +409,7 @@ func (b *Bot) handleMessage(ctx context.Context, e tg.Entities, m *tg.Message) e
 	if user, ok := e.Users[fromID]; ok && user != nil && user.Bot {
 		return nil
 	}
+	b.registerChat(m.PeerID)
 
 	name, args, ok := b.parseCommand(m.Message)
 	if !ok {
@@ -718,6 +449,12 @@ func (b *Bot) handleMessage(ctx context.Context, e tg.Entities, m *tg.Message) e
 	b.log.Info("command", "chat", c.chatID, "user", c.userID, "command", name, "args", args)
 	b.dispatch(c, name, args)
 	return nil
+}
+
+func (b *Bot) registerChat(peer tg.PeerClass) {
+	if err := b.store.RegisterChat(chatIDOf(peer)); err != nil {
+		b.log.Warn("could not register chat for owner broadcast", "chat", chatIDOf(peer), "err", err)
+	}
 }
 
 // cmdCtx carries everything a command handler needs.
@@ -766,6 +503,17 @@ func (b *Bot) audit(chatID int64, text string) {
 // OnTrackStart is the music.Hooks implementation.
 func (b *Bot) OnTrackStart(p *music.Player, t music.Track) {
 	b.log.Info("track start", "chat", p.ChatID(), "title", t.Title)
+	if t.Video {
+		b.startVideoPresentation(p, t, 0)
+	} else {
+		b.stopVideoPresentation(p.ChatID())
+	}
+	b.lastTrackMu.Lock()
+	if b.lastTrack == nil {
+		b.lastTrack = make(map[int64]music.Track)
+	}
+	b.lastTrack[p.ChatID()] = t
+	b.lastTrackMu.Unlock()
 	b.store.IncPlayed(p.ChatID())
 	if t.RequesterName != "" {
 		b.audit(p.ChatID(), fmt.Sprintf("▶️ %s (by %s)", t.Title, t.RequesterName))
@@ -784,6 +532,9 @@ func (b *Bot) OnTrackStart(p *music.Player, t music.Track) {
 	if strings.TrimSpace(t.Uploader) != "" {
 		details = append(details, "👤 "+t.Uploader)
 	}
+	if t.Video {
+		details = append(details, "📹 Video in voice chat")
+	}
 	if len(details) > 0 {
 		lines = append(lines, strings.Join(details, "  •  "))
 	}
@@ -799,22 +550,137 @@ func (b *Bot) OnTrackStart(p *music.Player, t music.Track) {
 	if filter := p.Filter(); filter != music.FilterOff {
 		lines = append(lines, "🎛 Filter: "+filter.Label())
 	}
-	b.notify(p.Chat().Peer, strings.Join(lines, "\n"))
+	b.notifyNowPlaying(p, t, strings.Join(lines, "\n"))
 }
 
 // OnQueueEnd is the music.Hooks implementation.
 func (b *Bot) OnQueueEnd(p *music.Player) {
+	b.stopVideoPresentation(p.ChatID())
 	b.log.Info("queue finished", "chat", p.ChatID(), "played", p.TracksPlayed())
+	b.waitForPlayRequest(p.ChatID())
+	if p.QueueLength() > 0 {
+		return
+	}
+
 	// /channelplay keeps the stream alive from the connected channel.
 	if channel := strings.TrimSpace(b.store.Get(p.ChatID()).ChannelPlay); channel != "" {
 		if b.streamChannelPlay(p, channel) {
-			b.audit(p.ChatID(), "📺 channel play: next track queued")
 			return
 		}
 		b.notify(p.Chat().Peer, "⚠️ Channel play could not load a track from "+channel+".")
 	}
+	if b.store.Get(p.ChatID()).AutoPlay {
+		if previous, ok := b.lastTrackFor(p.ChatID()); ok {
+			if b.streamRelatedTrack(p, previous) {
+				return
+			}
+			if p.QueueLength() > 0 {
+				return
+			}
+			if b.store.Get(p.ChatID()).AutoPlay {
+				b.notify(p.Chat().Peer, "⚠️ Autoplay couldn't find a related Hindi track.")
+			}
+		}
+	}
 	b.audit(p.ChatID(), "⏹ Queue finished")
 	b.notify(p.Chat().Peer, "✅ Queue finished. Send /play <song> to add a new track.")
+}
+
+func (b *Bot) OnTrackLoop(p *music.Player, track music.Track) {
+	if track.Video {
+		b.startVideoPresentation(p, track, 0)
+	}
+}
+
+type videoPresentationRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (b *Bot) startVideoPresentation(p *music.Player, track music.Track, offset time.Duration) {
+	ctx, cancel := context.WithCancel(context.Background())
+	run := &videoPresentationRun{cancel: cancel, done: make(chan struct{})}
+	b.presentationMu.Lock()
+	if b.presentations == nil {
+		b.presentations = make(map[int64]*videoPresentationRun)
+	}
+	previous := b.presentations[p.ChatID()]
+	b.presentations[p.ChatID()] = run
+	b.presentationMu.Unlock()
+	if previous != nil {
+		previous.cancel()
+	}
+
+	go func() {
+		defer close(run.done)
+		if previous != nil {
+			<-previous.done
+		}
+		defer func() {
+			b.presentationMu.Lock()
+			if b.presentations[p.ChatID()] == run {
+				delete(b.presentations, p.ChatID())
+			}
+			b.presentationMu.Unlock()
+			cancel()
+		}()
+		if ctx.Err() != nil {
+			return
+		}
+		api := b.assistantAPIClient()
+		call := p.Chat().Call
+		if api == nil || call == nil {
+			b.notify(p.Chat().Peer, "⚠️ Video presentation is unavailable; audio will continue.")
+			return
+		}
+
+		resolveCtx, resolveCancel := context.WithTimeout(ctx, 60*time.Second)
+		videoURL, err := b.yt.VideoStreamURL(resolveCtx, track.URL)
+		resolveCancel()
+		if err == nil {
+			err = presentation.Play(ctx, api, call, b.cfg.FFmpegPath, videoURL, offset, p.Position)
+		}
+		if err != nil && ctx.Err() == nil {
+			b.log.Warn("video presentation failed", "chat", p.ChatID(), "title", track.Title, "err", err)
+			b.notify(p.Chat().Peer, "⚠️ Video presentation failed; audio will continue: "+err.Error())
+		}
+	}()
+}
+
+func (b *Bot) stopVideoPresentation(chatID int64) {
+	b.presentationMu.Lock()
+	run := b.presentations[chatID]
+	b.presentationMu.Unlock()
+	if run != nil {
+		run.cancel()
+	}
+}
+
+func (b *Bot) stopAllVideoPresentations() {
+	b.presentationMu.Lock()
+	runs := make([]*videoPresentationRun, 0, len(b.presentations))
+	for chatID, run := range b.presentations {
+		runs = append(runs, run)
+		delete(b.presentations, chatID)
+	}
+	b.presentationMu.Unlock()
+	for _, run := range runs {
+		run.cancel()
+	}
+	for _, run := range runs {
+		select {
+		case <-run.done:
+		case <-time.After(10 * time.Second):
+			b.log.Warn("timed out stopping video presentation")
+		}
+	}
+}
+
+func (b *Bot) lastTrackFor(chatID int64) (music.Track, bool) {
+	b.lastTrackMu.RLock()
+	defer b.lastTrackMu.RUnlock()
+	track, ok := b.lastTrack[chatID]
+	return track, ok
 }
 
 // streamChannelPlay enqueues the next track of the connected channel.
@@ -846,12 +712,64 @@ func (b *Bot) streamChannelPlay(p *music.Player, channel string) bool {
 			RequesterName: "channel play",
 		})
 	}
-	if _, err := p.Enqueue(tracks); err != nil {
+	added, err := b.enqueueAutomaticIfIdle(p, tracks)
+	if err != nil {
 		b.log.Warn("channel play enqueue failed", "chat", p.ChatID(), "err", err)
 		return false
 	}
-	b.log.Info("channel play enqueued", "chat", p.ChatID(), "tracks", len(tracks))
+	if added > 0 {
+		b.log.Info("channel play enqueued", "chat", p.ChatID(), "tracks", added)
+		b.audit(p.ChatID(), "📺 channel play: next track queued")
+	}
 	return true
+}
+
+func (b *Bot) beginPlayRequest(chatID int64) func() {
+	b.playRequestMu.Lock()
+	if b.pendingPlayRequest == nil {
+		b.pendingPlayRequest = make(map[int64]int)
+	}
+	if b.playRequestCond == nil {
+		b.playRequestCond = sync.NewCond(&b.playRequestMu)
+	}
+	b.pendingPlayRequest[chatID]++
+	b.playRequestMu.Unlock()
+
+	return func() {
+		b.playRequestMu.Lock()
+		if b.pendingPlayRequest[chatID] <= 1 {
+			delete(b.pendingPlayRequest, chatID)
+		} else {
+			b.pendingPlayRequest[chatID]--
+		}
+		if b.playRequestCond != nil {
+			b.playRequestCond.Broadcast()
+		}
+		b.playRequestMu.Unlock()
+	}
+}
+
+func (b *Bot) waitForPlayRequest(chatID int64) {
+	b.playRequestMu.Lock()
+	if b.playRequestCond == nil {
+		b.playRequestCond = sync.NewCond(&b.playRequestMu)
+	}
+	for b.pendingPlayRequest[chatID] > 0 {
+		b.playRequestCond.Wait()
+	}
+	b.playRequestMu.Unlock()
+}
+
+func (b *Bot) enqueueAutomaticIfIdle(p *music.Player, tracks []music.Track) (int, error) {
+	b.playRequestMu.Lock()
+	defer b.playRequestMu.Unlock()
+	if b.playRequestCond == nil {
+		b.playRequestCond = sync.NewCond(&b.playRequestMu)
+	}
+	for b.pendingPlayRequest[p.ChatID()] > 0 {
+		b.playRequestCond.Wait()
+	}
+	return p.EnqueueIfIdle(tracks)
 }
 
 // OnError is the music.Hooks implementation.
@@ -889,7 +807,7 @@ func (b *Bot) assistantChannel(ctx context.Context, chatID int64, title string) 
 			}
 		}
 	}
-	return nil, errors.New("assistant is not in this group — add @Resso_assistant0 to the group and try again")
+	return nil, fmt.Errorf("%w — add the assistant account to the group", errAssistantNotInGroup)
 }
 
 // chatInfoByChannel loads a supergroup and its active group call.
@@ -986,6 +904,10 @@ func (b *Bot) chatInfo(ctx context.Context, e tg.Entities, peer tg.PeerClass) (m
 	return music.ChatInfo{}, errors.New("voice chat works only in supergroups")
 }
 
+func sameCallReference(a, b *tg.InputGroupCall) bool {
+	return a != nil && b != nil && a.ID == b.ID && a.AccessHash == b.AccessHash
+}
+
 // joinCall joins the active voice chat of the given chat with the assistant.
 func (b *Bot) joinCall(ctx context.Context, chat music.ChatInfo) (*calls.GroupCall, error) {
 	if chat.Call == nil {
@@ -1016,13 +938,22 @@ func (b *Bot) joinCall(ctx context.Context, chat music.ChatInfo) (*calls.GroupCa
 // ensurePlayer joins the call when needed and returns the chat player.
 func (b *Bot) ensurePlayer(c *cmdCtx) (*music.Player, bool, error) {
 	chat, err := b.chatInfo(c.ctx, c.entities, c.msg.PeerID)
+	if errors.Is(err, errAssistantNotInGroup) {
+		if !b.isAdmin(c) {
+			return nil, false, errors.New("assistant is not in this group — ask a group admin to run /join or /play")
+		}
+		if inviteErr := b.inviteAssistant(c); inviteErr != nil {
+			return nil, false, inviteErr
+		}
+		chat, err = b.chatInfo(c.ctx, c.entities, c.msg.PeerID)
+	}
 	if err != nil {
 		b.log.Warn("could not prepare player", "chat", chatIDOf(c.msg.PeerID), "err", err)
 		return nil, false, err
 	}
 	created := true
 	if existing := b.manager.Get(chat.ID); existing != nil && !existing.Closed() {
-		created = false
+		created = !sameCallReference(existing.Chat().Call, chat.Call)
 	}
 	p, err := b.manager.Ensure(c.ctx, chat, func(joinCtx context.Context) (*calls.GroupCall, error) {
 		return b.joinCall(joinCtx, chat)
@@ -1091,6 +1022,9 @@ func (b *Bot) isAdmin(c *cmdCtx) bool {
 	if c == nil || c.msg == nil {
 		return false
 	}
+	if b.isOwnerID(c.userID) {
+		return true
+	}
 	for _, admin := range b.cfg.Admins {
 		if admin == c.userID {
 			return true
@@ -1138,6 +1072,31 @@ func (b *Bot) isAdmin(c *cmdCtx) bool {
 		case *tg.ChannelParticipantCreator, *tg.ChannelParticipantAdmin:
 			return true
 		}
+	}
+	return false
+}
+
+func (b *Bot) isOwnerID(userID int64) bool {
+	if userID == 0 {
+		return false
+	}
+	if userID == b.cfg.OwnerID {
+		return true
+	}
+	for _, id := range b.store.SudoIDs() {
+		if id == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bot) requireOwner(c *cmdCtx) bool {
+	if c != nil && b.isOwnerID(c.userID) {
+		return true
+	}
+	if c != nil {
+		b.say(c, "🚫 This command is for the bot owner and sudo users only.")
 	}
 	return false
 }

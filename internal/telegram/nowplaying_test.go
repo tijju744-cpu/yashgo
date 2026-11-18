@@ -1,0 +1,91 @@
+package telegram
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"strings"
+	"testing"
+	"time"
+
+	"gomusicbot/internal/music"
+)
+
+func TestRenderNowPlayingCardWithoutThumbnail(t *testing.T) {
+	data, err := renderNowPlayingCard(music.Track{
+		Title:    "Test song",
+		Duration: 3*time.Minute + 9*time.Second,
+	}, nil)
+	if err != nil {
+		t.Fatalf("renderNowPlayingCard returned an error: %v", err)
+	}
+	config, format, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("could not decode rendered card: %v", err)
+	}
+	if format != "png" {
+		t.Fatalf("image format = %q, want png", format)
+	}
+	if config.Width != nowPlayingWidth || config.Height != nowPlayingHeight {
+		t.Fatalf("image dimensions = %dx%d, want %dx%d", config.Width, config.Height, nowPlayingWidth, nowPlayingHeight)
+	}
+}
+
+func TestRenderNowPlayingUsesRelatedArtworkOnSideCards(t *testing.T) {
+	cover := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	relatedCover := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			cover.SetRGBA(x, y, color.RGBA{R: 230, G: 48, B: 18, A: 255})
+			relatedCover.SetRGBA(x, y, color.RGBA{R: 18, G: 48, B: 230, A: 255})
+		}
+	}
+	data, err := renderNowPlayingCard(music.Track{Title: "Current track"}, cover, relatedThumbnail{
+		track: music.Track{Title: "Related track", Uploader: "Related artist"},
+		cover: relatedCover,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sideR, _, sideB, _ := rendered.At(368, 480).RGBA()
+	if sideB <= sideR {
+		t.Fatalf("side-card pixel does not use related blue artwork: red=%d blue=%d", sideR, sideB)
+	}
+	centerR, _, centerB, _ := rendered.At(960, 400).RGBA()
+	if centerR <= centerB {
+		t.Fatalf("center artwork does not retain the current red cover: red=%d blue=%d", centerR, centerB)
+	}
+}
+
+func TestAppendDistinctRelatedTrackSkipsCurrentAndDuplicates(t *testing.T) {
+	current := music.Track{Title: "Current track", Uploader: "Artist", URL: "https://www.youtube.com/watch?v=abcdefghijk"}
+	related := music.Track{Title: "Related track", Uploader: "Artist", URL: "https://www.youtube.com/watch?v=zyxwvutsrqp"}
+	tracks := []music.Track{related}
+
+	tracks = appendDistinctRelatedTrack(tracks, current, current)
+	tracks = appendDistinctRelatedTrack(tracks, current, music.Track{
+		Title:    "Duplicate related track",
+		Uploader: "Other label",
+		URL:      "https://youtu.be/zyxwvutsrqp",
+	})
+	if len(tracks) != 1 {
+		t.Fatalf("distinct related tracks count = %d, want 1", len(tracks))
+	}
+}
+
+func TestNowPlayingCaptionIncludesTrackAndRequester(t *testing.T) {
+	caption := nowPlayingCaption(music.Track{
+		Title:         "Test song",
+		Duration:      3*time.Minute + 9*time.Second,
+		RequesterName: "Saura",
+	})
+	for _, want := range []string{"Now Streaming", "Title: Test song", "Duration: 03:09", "Requested by: Saura"} {
+		if !strings.Contains(caption, want) {
+			t.Errorf("caption %q does not contain %q", caption, want)
+		}
+	}
+}

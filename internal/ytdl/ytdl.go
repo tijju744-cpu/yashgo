@@ -215,6 +215,15 @@ func (c *Client) StreamURL(ctx context.Context, webpageURL string) (string, erro
 	return url, nil
 }
 
+// VideoStreamURL returns a direct video url for a Telegram call presentation.
+func (c *Client) VideoStreamURL(ctx context.Context, webpageURL string) (string, error) {
+	url, err := c.streamURLWithFormat(ctx, webpageURL, "bestvideo[height<=720]/best[height<=720]/bestvideo/best")
+	if err != nil {
+		return "", err
+	}
+	return url, nil
+}
+
 // Prefetch resolves a track's stream url in the background so playback can
 // start immediately when the queue reaches it.
 func (c *Client) Prefetch(ctx context.Context, webpageURL string) {
@@ -298,12 +307,16 @@ func (c *Client) resolveStreamURL(ctx context.Context, webpageURL string) (strin
 }
 
 func (c *Client) streamURLWith(ctx context.Context, webpageURL string, extra ...string) (string, error) {
+	return c.streamURLWithFormat(ctx, webpageURL, "bestaudio/best", extra...)
+}
+
+func (c *Client) streamURLWithFormat(ctx context.Context, webpageURL, format string, extra ...string) (string, error) {
 	args := []string{
 		"--no-warnings", "--ignore-config", "--no-progress",
 		"--socket-timeout", "15", "--retries", "1",
 	}
 	args = append(args, extra...)
-	args = append(args, "--no-playlist", "-f", "bestaudio/best", "-g", "--", webpageURL)
+	args = append(args, "--no-playlist", "-f", format, "-g", "--", webpageURL)
 
 	out, err := c.run(ctx, args...)
 	if err != nil {

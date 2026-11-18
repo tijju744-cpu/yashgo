@@ -25,6 +25,8 @@ gaane stream karta hai — Go + MTProto (gotd) + ffmpeg + yt-dlp se.
   (YouTube, SoundCloud, Bandcamp, direct audio URL) aur **playlists** (max 50 tracks).
 - 🎛 **Full controls** — play, pause, resume, skip [n], stop, seek, volume 0–200,
   loop off/track/queue, shuffle, remove, move, clear, now playing + progress bar.
+- 🖼 **Now-playing image card** — blurred thumbnail background, cover art, title,
+  duration and requester; bot-token mode also has pause/resume, queue and skip buttons.
 - 🎚 **Audio filters** — bassboost, nightcore, vaporwave, 8D (ffmpeg filter chain).
 - 📜 **Queue** — paginated queue, per-chat volume/loop/filter persist karte hain.
 - ♾ **24/7 mode** — queue khatam hone par bhi VC me rehna, warna idle timeout par
@@ -43,7 +45,7 @@ gaane stream karta hai — Go + MTProto (gotd) + ffmpeg + yt-dlp se.
 | Cheez | Version | Note |
 |---|---|---|
 | Go | **1.25+** | gotd/td v0.166 requires Go 1.25 |
-| ffmpeg | koi bhi recent, **libopus** ke saath | audio transcode |
+| ffmpeg | koi bhi recent, **libopus + libvpx** ke saath | audio/video transcode |
 | yt-dlp | latest | search + stream URL |
 | Telegram app credentials | `api_id`, `api_hash` | https://my.telegram.org/apps |
 | Assistant account | ek **alag/secondary** account | phone number ya string session |
@@ -83,6 +85,7 @@ brew install ffmpeg yt-dlp
 
    # commands ke liye bot (optional)
    BOT_TOKEN=123456:ABC-DEF...
+   OWNER_ID=8488050150
 
    # streaming ke liye assistant account
    ASSISTANT_SESSION=1BVtsOK...     # ya TG_PHONE=+9198...
@@ -120,6 +123,8 @@ brew install ffmpeg yt-dlp
 
 5. **Admin banao** — group me `/id` bhejo, apna user ID copy karke `.env` me
    `ADMINS=123456789` daal do (ya chat admin ho to already allowed hai).
+   `OWNER_ID` global owner commands ko control karta hai; sudo users ko owner
+   inline menu se add/remove kiya ja sakta hai.
 
 ---
 
@@ -127,7 +132,11 @@ brew install ffmpeg yt-dlp
 
 | Command | Kaam |
 |---|---|
-| `/play <query \| link>` | track/playlist queue karo (search bhi karta hai) |
+| `/ping` | bot online hai ya nahi check karo |
+| `/play <query \| link>` | audio track/playlist queue karo (search bhi karta hai) |
+| `/vplay <query \| link>` | audio ke saath video ko active, non-RTMP voice chat me presentation ke roop me stream karo |
+| `/autoplay on\|off` | queue khali hone par last track se related Hindi song queue karo |
+| `/mood on\|off` | Sad/Happy/Study/Party/Sleep/Workout/Focus mood buttons; har selection ~30–40 min queue karta hai |
 | `/lofi [mood]` | 24/7 lofi radio (default `LOFI_URL`) ya `lofi <mood>` search |
 | `/search <query>` | top results dikhata hai |
 | `/pause`, `/resume` | pause / continue |
@@ -148,9 +157,21 @@ brew install ffmpeg yt-dlp
 | `/stats` | uptime, active calls, queue, memory, goroutines |
 | `/id` | chat ID + aapka user ID |
 | `/help` | poori list |
+| `/owner` | owner-only command list |
+| `/sudolist`, `/addsudo <id>`, `/rmsudo <id>` | owner sudo access manage kare |
+| `/broadcast <message>` | BOT_TOKEN se pehle se dekhe gaye private chats aur groups ko message bheje; reply karke media bhi copy ho sakta hai |
+| `/restart` | graceful shutdown ke baad bot clients ko in-process dobara start kare |
+| `/speedtest`, `/ac`, `/log [lines]` | download speed, active voice players, recent logs |
 
 Command prefix `.env` ke `COMMAND_PREFIX` se badal sakte ho (default `/`).
 Group me `/play@assistant_username` bhi chalta hai.
+Inline callback buttons aur broadcast ke liye `BOT_TOKEN` configured hona chahiye;
+users ko broadcast receive karne ke liye bot ko pehle start kiya hona chahiye.
+
+If the assistant account is not a member yet, a group admin can use `/join` or
+`/play` to invite it automatically. The bot account must be a group admin with
+Invite Users permission; it creates a one-use, short-lived invite and revokes
+it after the assistant joins. A voice chat must already be active.
 
 ---
 
@@ -168,10 +189,18 @@ Player goroutine (per chat)
    ├─ ffmpeg -i url -ac 2 -ar 48000 -c:a libopus -frame_duration 20 -f ogg
    ├─ Ogg page demuxer → 20 ms Opus packets
    └─ RTP (PT 111, ts += 960 / 20 ms) → GroupCall.WriteAudio
+
+/vplay query
+   ├─ regular player → audio over the existing GroupCall connection
+   └─ separate phone.joinGroupCallPresentation connection → VP8 video over WebRTC
 ```
 
 Loop, seek, volume aur filters stream ko current position se restart karte hain,
 isliye effect turant lagta hai. Pause par RTP frames bhejna band hota hai.
+`/vplay` ke liye ffmpeg me `libvpx` bhi chahiye. Telegram presentations
+non-RTMP voice/video chats me supported hain; agar call RTMP mode me hai ya
+presentation transport reject hota hai, bot error batata hai aur audio chalta
+rahega.
 
 ### Project layout
 
@@ -179,7 +208,12 @@ isliye effect turant lagta hai. Pause par RTP frames bhejna band hota hai.
 cmd/musicbot/          entrypoint (config → logger → bot.Run)
 internal/audio/        ffmpeg pipeline + Ogg Opus packet demuxer
 internal/music/        Track, Queue, filters, Player (RTP streaming), Manager
-internal/telegram/     gotd client, login, update handlers, commands, logs
+internal/telegram/
+  startup.go           client creation, login lifecycle, retries, shutdown
+  handlers*.go         command dispatcher and feature-grouped handlers
+  start.go             welcome/help cards and callback handlers
+  bot.go               chat updates, voice calls, player hooks, admin lookup
+  reply.go, botapi.go  Telegram message and Bot API helpers
 internal/ytdl/         yt-dlp wrapper (search / resolve / stream url)
 internal/config/       .env + env parsing
 internal/logger/       slog text + JSON file

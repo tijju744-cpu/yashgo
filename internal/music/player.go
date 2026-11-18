@@ -81,6 +81,10 @@ type Hooks interface {
 	OnError(p *Player, err error)
 }
 
+type trackLoopHooks interface {
+	OnTrackLoop(p *Player, t Track)
+}
+
 // ChatInfo describes the Telegram chat and its active group call.
 type ChatInfo struct {
 	ID    int64
@@ -180,18 +184,58 @@ func (p *Player) Chat() ChatInfo { return p.chat }
 // Enqueue appends tracks to the queue and wakes the playback loop.
 func (p *Player) Enqueue(tracks []Track) (int, error) {
 	p.mu.Lock()
+	added, err := p.enqueueLocked(tracks)
+	p.mu.Unlock()
+	if added > 0 {
+		p.signal()
+	}
+	return added, err
+}
+
+// EnqueueIfIdle queues tracks only if nothing is currently playing or queued.
+func (p *Player) EnqueueIfIdle(tracks []Track) (int, error) {
+	p.mu.Lock()
+	if p.current != nil || p.queue.Len() != 0 {
+		p.mu.Unlock()
+		return 0, nil
+	}
+	added, err := p.enqueueLocked(tracks)
+	p.mu.Unlock()
+	if added > 0 {
+		p.signal()
+	}
+	return added, err
+}
+
+func (p *Player) enqueueLocked(tracks []Track) (int, error) {
 	added := 0
 	var err error
+	known := make(map[string]struct{}, p.queue.Len()+1)
+	if p.current != nil {
+		if key := trackKey(*p.current); key != "" {
+			known[key] = struct{}{}
+		}
+	}
+	for _, queued := range p.queue.Snapshot() {
+		if key := trackKey(queued); key != "" {
+			known[key] = struct{}{}
+		}
+	}
 	for _, t := range tracks {
+		key := trackKey(t)
+		if key != "" {
+			if _, exists := known[key]; exists {
+				continue
+			}
+		}
 		if pushErr := p.queue.Push(t); pushErr != nil {
 			err = pushErr
 			break
 		}
 		added++
-	}
-	p.mu.Unlock()
-	if added > 0 {
-		p.signal()
+		if key != "" {
+			known[key] = struct{}{}
+		}
 	}
 	return added, err
 }
@@ -201,6 +245,11 @@ func (p *Player) signal() {
 	case p.wake <- struct{}{}:
 	default:
 	}
+}
+
+// Wake signals the playback loop to reevaluate an idle queue.
+func (p *Player) Wake() {
+	p.signal()
 }
 
 // QueueSnapshot returns a copy of the queued tracks.
@@ -554,6 +603,7 @@ func (p *Player) run() {
 		}
 		forceSkip := p.forceSkip
 		p.forceSkip = false
+		looped := false
 		if completed {
 			p.tracksPlayed++
 		}
@@ -562,6 +612,7 @@ func (p *Player) run() {
 			p.current = nil
 		case p.loop == LoopTrack:
 			// keep current so it is played again
+			looped = true
 		case p.loop == LoopQueue:
 			if p.current != nil {
 				_ = p.queue.Push(*p.current)
@@ -573,6 +624,11 @@ func (p *Player) run() {
 		p.playing = p.current != nil
 		p.mu.Unlock()
 
+		if looped {
+			if hook, ok := p.hooks.(trackLoopHooks); ok {
+				hook.OnTrackLoop(p, current)
+			}
+		}
 		if err != nil && !errors.Is(err, context.Canceled) {
 			p.log.Warn("stream failed", "chat", p.chat.ID, "title", current.Title, "err", err)
 			p.hooks.OnError(p, err)
