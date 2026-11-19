@@ -56,16 +56,17 @@ type Config struct {
 	StartImages []string
 	// JoinChat is an optional chat id the assistant joins on startup, so the
 	// bot can enter the voice chat without a /join command.
-	JoinChat      int64
-	DataFile      string
-	DefaultVolume int
-	MaxQueueSize  int
-	SearchResults int
-	IdleTimeout   time.Duration
-	FFmpegPath    string
-	YTDLPPath     string
-	LogLevel      string
-	LogFile       string
+	JoinChat         int64
+	DataFile         string
+	DefaultVolume    int
+	MaxQueueSize     int
+	SearchResults    int
+	IdleTimeout      time.Duration
+	FFmpegPath       string
+	YTDLPPath        string
+	YTDLPCookiesFile string
+	LogLevel         string
+	LogFile          string
 }
 
 // Load reads .env (when present) and then the process environment.
@@ -96,17 +97,18 @@ func Load() (*Config, error) {
 			"https://files.catbox.moe/mwestf.jpg",
 			"https://files.catbox.moe/otm7gm.jpg",
 		}),
-		SupportURL:    strings.TrimSpace(os.Getenv("SUPPORT_URL")),
-		JoinChat:      envInt64("JOIN_CHAT", 0),
-		DataFile:      envString("DATA_FILE", "data/chats.json"),
-		DefaultVolume: envInt("DEFAULT_VOLUME", defaultVolume),
-		MaxQueueSize:  envInt("MAX_QUEUE_SIZE", defaultMaxQueue),
-		SearchResults: envInt("SEARCH_RESULTS", defaultSearchCount),
-		IdleTimeout:   envDuration("IDLE_TIMEOUT", 5*time.Minute),
-		FFmpegPath:    envString("FFMPEG_PATH", "ffmpeg"),
-		YTDLPPath:     envString("YTDLP_PATH", "yt-dlp"),
-		LogLevel:      envString("LOG_LEVEL", "info"),
-		LogFile:       envString("LOG_FILE", "logs/bot.log"),
+		SupportURL:       strings.TrimSpace(os.Getenv("SUPPORT_URL")),
+		JoinChat:         envInt64("JOIN_CHAT", 0),
+		DataFile:         envString("DATA_FILE", "data/chats.json"),
+		DefaultVolume:    envInt("DEFAULT_VOLUME", defaultVolume),
+		MaxQueueSize:     envInt("MAX_QUEUE_SIZE", defaultMaxQueue),
+		SearchResults:    envInt("SEARCH_RESULTS", defaultSearchCount),
+		IdleTimeout:      envDuration("IDLE_TIMEOUT", 5*time.Minute),
+		FFmpegPath:       envString("FFMPEG_PATH", "ffmpeg"),
+		YTDLPPath:        envString("YTDLP_PATH", "yt-dlp"),
+		YTDLPCookiesFile: envString("YTDLP_COOKIES_FILE", ""),
+		LogLevel:         envString("LOG_LEVEL", "info"),
+		LogFile:          envString("LOG_FILE", "logs/bot.log"),
 	}
 
 	if cfg.AppID == 0 || cfg.AppHash == "" {

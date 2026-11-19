@@ -7,7 +7,120 @@
 
 package music
 
-import "testing"
+import (
+	"context"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+)
+
+type playbackErrorHooks struct {
+	err      chan error
+	queueEnd chan struct{}
+	started  chan struct{}
+}
+
+func (h playbackErrorHooks) OnTrackStart(*Player, Track) {
+	h.started <- struct{}{}
+}
+func (h playbackErrorHooks) OnTrackReady(*Player, Track) {}
+func (h playbackErrorHooks) OnQueueEnd(*Player) {
+	select {
+	case h.queueEnd <- struct{}{}:
+	default:
+	}
+}
+func (h playbackErrorHooks) OnError(_ *Player, err error) {
+	h.err <- err
+}
+
+type prefetchTestResolver struct {
+	prefetched chan string
+}
+
+func (r *prefetchTestResolver) StreamURL(_ context.Context, webpageURL string) (string, error) {
+	return webpageURL, nil
+}
+
+func (r *prefetchTestResolver) Prefetch(ctx context.Context, webpageURL string) {
+	select {
+	case r.prefetched <- webpageURL:
+	case <-ctx.Done():
+	}
+}
+
+func TestEnqueuePrefetchesNextTrack(t *testing.T) {
+	resolver := &prefetchTestResolver{prefetched: make(chan string, 1)}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	player := newPlayer(log, resolver, nil, Options{}, ChatInfo{}, nil, nil)
+	player.current = &Track{URL: "https://youtu.be/current-song"}
+	t.Cleanup(func() { player.Close("test cleanup") })
+
+	if _, err := player.Enqueue([]Track{
+		{URL: "https://youtu.be/next-song"},
+		{URL: "https://youtu.be/later-song"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case got := <-resolver.prefetched:
+		if got != "https://youtu.be/next-song" {
+			t.Fatalf("prefetched %q, want next queued track", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("next queued track was not prefetched")
+	}
+}
+
+func TestNextFrameDeadlineRebasesLatePackets(t *testing.T) {
+	now := time.Unix(100, 0)
+	deadline := nextFrameDeadline(now.Add(-100*time.Millisecond), now)
+	if !deadline.Equal(now) {
+		t.Fatalf("late packet deadline = %v, want %v", deadline, now)
+	}
+	if next := nextFrameDeadline(deadline, now); !next.Equal(now.Add(frameDuration)) {
+		t.Fatalf("following packet deadline = %v, want %v", next, now.Add(frameDuration))
+	}
+}
+
+func TestPlaybackErrorDoesNotTriggerAutoplayQueueEnd(t *testing.T) {
+	hooks := playbackErrorHooks{
+		err:      make(chan error, 1),
+		queueEnd: make(chan struct{}, 1),
+		started:  make(chan struct{}, 1),
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	player := newPlayer(log, nil, hooks, Options{IdleTimeout: time.Hour}, ChatInfo{ID: 42}, nil, nil)
+	t.Cleanup(func() { player.Close("test cleanup") })
+
+	if _, err := player.Enqueue([]Track{{URL: "https://youtu.be/failing-track"}}); err != nil {
+		t.Fatal(err)
+	}
+	player.start()
+
+	select {
+	case <-hooks.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("track did not start")
+	}
+
+	select {
+	case err := <-hooks.err:
+		if err == nil {
+			t.Fatal("playback error hook received nil")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("playback error was not reported")
+	}
+
+	select {
+	case <-hooks.queueEnd:
+		t.Fatal("queue end hook ran after a playback error")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
 
 func TestEnqueueSkipsTracksAlreadyPlayingOrQueued(t *testing.T) {
 	player := &Player{

@@ -36,6 +36,8 @@ type Stream struct {
 	reader *oggReader
 	stderr *boundedBuffer
 
+	waitOnce  sync.Once
+	waitErr   error
 	closeOnce sync.Once
 }
 
@@ -70,8 +72,8 @@ func Start(ctx context.Context, ffmpegPath, url string, opts Options) (*Stream, 
 func buildArgs(url string, opts Options) []string {
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-probesize", "1048576",
-		"-analyzeduration", "1000000",
+		"-probesize", "262144",
+		"-analyzeduration", "250000",
 	}
 	// Connection resilience options only exist for HTTP(S) inputs; ffmpeg
 	// refuses to start when they are passed for a local file.
@@ -121,6 +123,15 @@ func (s *Stream) NextPacket() ([]byte, error) {
 	for {
 		packet, err := s.reader.nextPacket()
 		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				if waitErr := s.wait(); waitErr != nil {
+					details := s.Diagnostics()
+					if details != "" {
+						return nil, fmt.Errorf("audio: ffmpeg exited: %w: %s", waitErr, details)
+					}
+					return nil, fmt.Errorf("audio: ffmpeg exited: %w", waitErr)
+				}
+			}
 			return nil, err
 		}
 		if isCodecHeader(packet) {
@@ -145,6 +156,13 @@ func (s *Stream) Close() {
 			_ = s.cmd.Process.Kill()
 		}
 		_ = s.stdout.Close()
-		_ = s.cmd.Wait()
+		_ = s.wait()
 	})
+}
+
+func (s *Stream) wait() error {
+	s.waitOnce.Do(func() {
+		s.waitErr = s.cmd.Wait()
+	})
+	return s.waitErr
 }

@@ -94,6 +94,8 @@ func (b *Bot) dispatch(c *cmdCtx, name, args string) {
 		b.cmdReload(c)
 	case "admin", "admins":
 		b.cmdAdmin(c, args)
+	case "addcookies":
+		b.cmdAddCookies(c)
 	case "setlog":
 		b.cmdSetLog(c, args)
 	case "owner":

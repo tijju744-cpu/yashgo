@@ -204,7 +204,7 @@ func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
 			}
 			if part.FormName() == "photo" {
 				photoSeen = true
-				if part.FileName() != "now-playing.png" {
+				if part.FileName() != "now-playing.jpg" {
 					t.Errorf("photo filename = %q", part.FileName())
 				}
 				if string(data) != string(photoBytes) {

@@ -151,7 +151,7 @@ func (s *botAPISender) sendPhoto(ctx context.Context, chatID int64, photo []byte
 			return fmt.Errorf("bot api: write photo field %s: %w", name, err)
 		}
 	}
-	part, err := writer.CreateFormFile("photo", "now-playing.png")
+	part, err := writer.CreateFormFile("photo", "now-playing.jpg")
 	if err != nil {
 		return fmt.Errorf("bot api: create photo upload: %w", err)
 	}

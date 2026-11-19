@@ -27,7 +27,7 @@ import (
 
 const (
 	maxThumbnailSize   = 4 << 20
-	trackThumbnailWait = 8 * time.Second
+	trackThumbnailWait = 3 * time.Second
 )
 
 func loadTrackThumbnail(ctx context.Context, rawURL string) (image.Image, error) {
@@ -106,33 +106,62 @@ func loadBestTrackThumbnail(ctx context.Context, track music.Track) (image.Image
 	if len(youtubeURLs) > 1 {
 		candidates = append(candidates, youtubeURLs[1])
 	}
-	var best image.Image
-	var lastErr error
+	type thumbnailResult struct {
+		cover image.Image
+		err   error
+	}
+	results := make(chan thumbnailResult, len(candidates))
 	seen := make(map[string]bool, len(candidates))
 	for _, rawURL := range candidates {
 		if rawURL == "" || seen[rawURL] {
 			continue
 		}
 		seen[rawURL] = true
-		cover, err := loadTrackThumbnail(ctx, rawURL)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if cover == nil {
-			continue
-		}
-		if best == nil || cover.Bounds().Dx() > best.Bounds().Dx() {
-			best = cover
-		}
-		if best.Bounds().Dx() >= 1920 {
-			break
+		go func(rawURL string) {
+			cover, err := loadTrackThumbnail(ctx, rawURL)
+			results <- thumbnailResult{cover: cover, err: err}
+		}(rawURL)
+	}
+	var best image.Image
+	var lastErr error
+	for remaining := len(seen); remaining > 0; remaining-- {
+		select {
+		case <-ctx.Done():
+			if best != nil {
+				return best, nil
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, ctx.Err()
+		case result := <-results:
+			if result.cover != nil {
+				best = preferHigherResolutionThumbnail(best, result.cover)
+			}
+			if result.err != nil {
+				lastErr = result.err
+			}
 		}
 	}
 	if best != nil {
 		return best, nil
 	}
 	return nil, lastErr
+}
+
+func preferHigherResolutionThumbnail(current, candidate image.Image) image.Image {
+	if candidate == nil {
+		return current
+	}
+	if current == nil {
+		return candidate
+	}
+	currentArea := int64(current.Bounds().Dx()) * int64(current.Bounds().Dy())
+	candidateArea := int64(candidate.Bounds().Dx()) * int64(candidate.Bounds().Dy())
+	if candidateArea > currentArea {
+		return candidate
+	}
+	return current
 }
 
 func trustedThumbnailHost(host string) bool {

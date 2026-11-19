@@ -103,7 +103,11 @@ brew install ffmpeg yt-dlp
    MONGODB_DB=musicbot
 
    LOG_CHAT=@my_logs                # optional audit log channel
+   YTDLP_COOKIES_FILE=C:/private/cookies.txt  # optional local yt-dlp cookies
    ```
+
+   Cookie files contain account session secrets. Keep this file local, do not
+   upload it to the bot through Telegram, and never commit it.
 
 3. **Dependencies + run**
 

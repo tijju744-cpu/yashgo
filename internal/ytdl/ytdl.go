@@ -17,6 +17,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -61,6 +63,7 @@ type Client struct {
 	searchLimit int
 	timeout     time.Duration
 	log         *slog.Logger
+	cookiesFile string
 
 	mu       sync.Mutex
 	cache    map[string]cachedStream
@@ -90,6 +93,31 @@ func New(path string, searchLimit int, log *slog.Logger) *Client {
 	}
 }
 
+// SetCookiesFile configures an optional local yt-dlp cookies file.
+func (c *Client) SetCookiesFile(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		c.cookiesFile = ""
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("yt-dlp cookies file: %w", err)
+	}
+	if info.IsDir() {
+		return errors.New("yt-dlp cookies file path is a directory")
+	}
+	c.cookiesFile = path
+	return nil
+}
+
+func (c *Client) withCookies(args ...string) []string {
+	if c.cookiesFile == "" {
+		return args
+	}
+	return append([]string{"--cookies", c.cookiesFile}, args...)
+}
+
 // Version returns the installed yt-dlp version.
 func (c *Client) Version(ctx context.Context) (string, error) {
 	out, err := c.run(ctx, "--version")
@@ -116,12 +144,12 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]Info, e
 	target := fmt.Sprintf("ytsearch%d:%s", limit, query)
 	// Flat extraction returns title/duration/uploader from the search page
 	// itself; a full extraction per result is several times slower.
-	out, err := c.run(ctx,
+	out, err := c.run(ctx, c.withCookies(
 		"--no-warnings", "--ignore-config", "--no-progress",
 		"--socket-timeout", "15",
 		"--flat-playlist",
 		"-j", "--", target,
-	)
+	)...)
 	if err != nil {
 		return nil, err
 	}
@@ -169,12 +197,48 @@ func (c *Client) Resolve(ctx context.Context, target string, limit int) ([]Info,
 	return c.Search(ctx, target, limit)
 }
 
+// ResolveAndStream resolves a single track and its direct audio URL together,
+// avoiding a separate metadata lookup followed by a stream URL lookup.
+func (c *Client) ResolveAndStream(ctx context.Context, target string) ([]Info, error) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return nil, errors.New("empty query")
+	}
+	if isURL(target) && isPlaylistURL(target) {
+		return c.resolveURL(ctx, target)
+	}
+
+	originalTarget := target
+	if !isURL(target) {
+		key := strings.ToLower("1:" + target)
+		if infos, ok := c.cachedSearch(key); ok && len(infos) > 0 {
+			return infos[:1], nil
+		}
+		target = "ytsearch1:" + target
+	}
+
+	info, streamURL, err := c.resolveInfoStreamURL(ctx, target)
+	if err == nil {
+		c.storeURL(info.WebpageURL, streamURL)
+		if strings.HasPrefix(target, "ytsearch1:") {
+			c.storeSearch(strings.ToLower("1:"+strings.TrimPrefix(target, "ytsearch1:")), []Info{info})
+		}
+		return []Info{info}, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	c.log.Debug("combined track resolution unavailable; using standard resolution")
+	return c.Resolve(ctx, originalTarget, 1)
+}
+
 func (c *Client) resolveURL(ctx context.Context, target string) ([]Info, error) {
-	out, err := c.run(ctx,
+	out, err := c.run(ctx, c.withCookies(
 		"--no-warnings", "--ignore-config", "--no-progress",
 		"--socket-timeout", "15",
 		"--dump-single-json", "--flat-playlist", "--", target,
-	)
+	)...)
 	if err != nil {
 		return nil, err
 	}
@@ -207,6 +271,71 @@ func (c *Client) resolveURL(ctx context.Context, target string) ([]Info, error) 
 		return nil, errors.New("yt-dlp: the playlist has no playable tracks")
 	}
 	return infos, nil
+}
+
+func isPlaylistURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if parsed.Query().Get("list") != "" || parsed.Query().Get("playlist") != "" {
+		return true
+	}
+	path := strings.ToLower(parsed.Path)
+	return strings.Contains(path, "/sets/") || strings.Contains(path, "/playlist/")
+}
+
+func (c *Client) resolveInfoStreamURL(ctx context.Context, target string) (Info, string, error) {
+	info, streamURL, fastErr := c.resolveInfoStreamURLWith(ctx, target, "--extractor-args", fastExtractorArgs)
+	if fastErr == nil {
+		return info, streamURL, nil
+	}
+	if ctx.Err() != nil {
+		return Info{}, "", ctx.Err()
+	}
+	info, streamURL, err := c.resolveInfoStreamURLWith(ctx, target)
+	if err != nil {
+		return Info{}, "", fmt.Errorf("yt-dlp: fast extraction failed (%v); fallback failed: %w", fastErr, err)
+	}
+	return info, streamURL, nil
+}
+
+func (c *Client) resolveInfoStreamURLWith(ctx context.Context, target string, extra ...string) (Info, string, error) {
+	args := []string{
+		"--no-warnings", "--ignore-config", "--no-progress",
+		"--socket-timeout", "15", "--retries", "1",
+	}
+	args = append(args, extra...)
+	args = append(args, "--no-playlist", "-f", "bestaudio/best", "--dump-single-json", "--", target)
+	args = c.withCookies(args...)
+	out, err := c.run(ctx, args...)
+	if err != nil {
+		return Info{}, "", err
+	}
+	info, streamURL, err := parseStreamInfo(out)
+	if err != nil {
+		return Info{}, "", err
+	}
+	return info, streamURL, nil
+}
+
+func parseStreamInfo(out []byte) (Info, string, error) {
+	var raw rawInfo
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return Info{}, "", fmt.Errorf("yt-dlp: decode track info: %w", err)
+	}
+	for len(raw.Entries) > 0 {
+		raw = raw.Entries[0]
+	}
+	info := raw.toInfo()
+	streamURL := strings.TrimSpace(raw.URL)
+	if info.WebpageURL == "" {
+		return Info{}, "", errors.New("yt-dlp: no playable result for that query")
+	}
+	if !isURL(streamURL) {
+		return Info{}, "", errors.New("yt-dlp: no direct audio url returned")
+	}
+	return info, streamURL, nil
 }
 
 // StreamURL returns a direct, temporary audio url ffmpeg can read. Resolved
@@ -341,6 +470,7 @@ func (c *Client) streamURLWithFormat(ctx context.Context, webpageURL, format str
 	}
 	args = append(args, extra...)
 	args = append(args, "--no-playlist", "-f", format, "-g", "--", webpageURL)
+	args = c.withCookies(args...)
 
 	out, err := c.run(ctx, args...)
 	if err != nil {

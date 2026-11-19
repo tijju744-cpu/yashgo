@@ -173,18 +173,40 @@ func (s *mongoStore) Update(chatID int64, mutate func(*Chat)) error {
 	s.cache[chatID] = chat
 	s.mu.Unlock()
 
+	fields, err := mongoChatUpdateFields(chat)
+	if err != nil {
+		return fmt.Errorf("mongo: encode chat %d: %w", chatID, err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	_, err := s.coll.UpdateOne(ctx,
+	_, err = s.coll.UpdateOne(ctx,
 		bson.M{"_id": chatID},
-		bson.M{"$set": chat},
+		bson.M{"$set": fields},
 		options.Update().SetUpsert(true),
 	)
 	if err != nil {
 		return fmt.Errorf("mongo: save chat %d: %w", chatID, err)
 	}
 	return nil
+}
+
+func mongoChatUpdateFields(chat Chat) (bson.M, error) {
+	raw, err := bson.Marshal(chat)
+	if err != nil {
+		return nil, err
+	}
+	var fields bson.M
+	if err := bson.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	fields["stay_247"] = chat.Stay247
+	fields["auto_play"] = chat.AutoPlay
+	fields["auto_play_pending"] = chat.AutoPlayPending
+	fields["mood_enabled"] = chat.MoodEnabled
+	fields["log_enabled"] = chat.LogEnabled
+	fields["play_admin_only"] = chat.PlayAdminOnly
+	return fields, nil
 }
 
 func (s *mongoStore) IncPlayed(chatID int64) {

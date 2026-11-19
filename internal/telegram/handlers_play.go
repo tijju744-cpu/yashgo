@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"gomusicbot/internal/music"
 	"gomusicbot/internal/store"
+	"gomusicbot/internal/ytdl"
 	"strings"
 	"time"
 )
@@ -49,10 +50,36 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 
 	resolveCtx, cancel := context.WithTimeout(c.ctx, 90*time.Second)
 	defer cancel()
+	type playerPrep struct {
+		p       *music.Player
+		created bool
+		err     error
+	}
+	prepareCtx, cancelPrepare := context.WithCancel(c.ctx)
+	defer cancelPrepare()
+	prepareCommand := *c
+	prepareCommand.ctx = prepareCtx
+	prepCh := make(chan playerPrep, 1)
+	go func() {
+		p, created, err := b.ensurePlayer(&prepareCommand)
+		prepCh <- playerPrep{p: p, created: created, err: err}
+	}()
+
 	// A text search should queue only its best match; URL playlists still
 	// resolve all of their entries regardless of this search-result limit.
-	infos, err := b.yt.Resolve(resolveCtx, args, 1)
+	var infos []ytdl.Info
+	var err error
+	if video {
+		infos, err = b.yt.Resolve(resolveCtx, args, 1)
+	} else {
+		infos, err = b.yt.ResolveAndStream(resolveCtx, args)
+	}
 	if err != nil {
+		cancelPrepare()
+		prepared := <-prepCh
+		if prepared.err == nil && prepared.created {
+			prepared.p.Close("play request failed")
+		}
 		b.say(c, "❌ Could not resolve: "+err.Error())
 		return
 	}
@@ -77,21 +104,6 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 		b.say(c, "❌ No playable tracks were found.")
 		return
 	}
-
-	type playerPrep struct {
-		p       *music.Player
-		created bool
-		err     error
-	}
-	prepareCtx, cancelPrepare := context.WithCancel(c.ctx)
-	defer cancelPrepare()
-	prepareCommand := *c
-	prepareCommand.ctx = prepareCtx
-	prepCh := make(chan playerPrep, 1)
-	go func() {
-		p, created, err := b.ensurePlayer(&prepareCommand)
-		prepCh <- playerPrep{p: p, created: created, err: err}
-	}()
 
 	prefetchCtx, cancelPrefetch := context.WithTimeout(context.Background(), 45*time.Second)
 	go func() {

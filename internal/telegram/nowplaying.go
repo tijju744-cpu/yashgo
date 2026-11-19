@@ -15,7 +15,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/png"
+	"image/jpeg"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +32,14 @@ import (
 )
 
 const (
-	nowPlayingWidth        = 1920
-	nowPlayingHeight       = 1080
 	nowPlayingDesignWidth  = 1200
 	nowPlayingDesignHeight = 675
+	nowPlayingWidth        = nowPlayingDesignWidth
+	nowPlayingHeight       = nowPlayingDesignHeight
+	relatedCardCount       = 4
+	relatedCandidateLimit  = 8
+	relatedSearchWait      = 15 * time.Second
+	relatedArtworkWait     = 18 * time.Second
 )
 
 type relatedThumbnail struct {
@@ -89,11 +93,8 @@ func renderNowPlayingCard(track music.Track, cover image.Image, related ...relat
 
 	drawPlaybackDock(canvas, track, cover, title, uploader, iconColor)
 
-	hdCanvas := image.NewRGBA(image.Rect(0, 0, nowPlayingWidth, nowPlayingHeight))
-	xdraw.CatmullRom.Scale(hdCanvas, hdCanvas.Bounds(), canvas, canvas.Bounds(), draw.Over, nil)
-
 	var out bytes.Buffer
-	if err := png.Encode(&out, hdCanvas); err != nil {
+	if err := jpeg.Encode(&out, canvas, &jpeg.Options{Quality: 84}); err != nil {
 		return nil, fmt.Errorf("encode now-playing card: %w", err)
 	}
 	return out.Bytes(), nil
@@ -130,7 +131,7 @@ func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback stri
 				err = b.apiSender.sendPhoto(ctx, chatIDOfInputPeer(peer), card, nowPlayingCaption(track), nowPlayingMarkupJSON())
 			} else if api := b.assistantAPIClient(); api != nil && peer != nil {
 				sender := message.NewSender(api).To(peer)
-				_, err = sender.Upload(message.FromBytes("now-playing.png", card)).Photo(ctx, styling.Plain(nowPlayingCaption(track)))
+				_, err = sender.Upload(message.FromBytes("now-playing.jpg", card)).Photo(ctx, styling.Plain(nowPlayingCaption(track)))
 			} else {
 				err = errors.New("no Telegram client is available for now-playing image")
 			}
@@ -155,21 +156,19 @@ func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback stri
 }
 
 func (b *Bot) loadRelatedThumbnails(ctx context.Context, p *music.Player, current music.Track) []relatedThumbnail {
-	candidates := make([]music.Track, 0, 4)
+	ctx, cancel := context.WithTimeout(ctx, relatedArtworkWait)
+	defer cancel()
 
-	artist := strings.ToLower(oneLine(current.Uploader))
-	for _, queued := range p.QueueSnapshot() {
-		if artist != "" && strings.EqualFold(artist, oneLine(queued.Uploader)) {
-			candidates = appendDistinctRelatedTrack(candidates, current, queued)
+	candidates := make([]music.Track, 0, relatedCandidateLimit)
+	if b.yt != nil {
+		artist := strings.TrimSpace(current.Artist)
+		if artist == "" {
+			artist = strings.TrimSpace(current.Uploader)
 		}
-		if len(candidates) == 4 {
-			break
-		}
-	}
-
-	if len(candidates) < 4 && b.yt != nil {
-		query := strings.TrimSpace(strings.Join([]string{current.Uploader, current.Title, "related songs"}, " "))
-		results, err := b.yt.Search(ctx, query, 12)
+		query := strings.TrimSpace(strings.Join([]string{artist, current.Title, "related songs"}, " "))
+		searchCtx, searchCancel := context.WithTimeout(ctx, relatedSearchWait)
+		results, err := b.yt.Search(searchCtx, query, 12)
+		searchCancel()
 		if err != nil && ctx.Err() == nil {
 			b.log.Warn("could not search related tracks for now-playing card", "chat", p.ChatID(), "title", current.Title, "err", err)
 		}
@@ -181,9 +180,19 @@ func (b *Bot) loadRelatedThumbnails(ctx context.Context, p *music.Player, curren
 				Artist:    result.Artist,
 				Thumbnail: result.Thumbnail,
 			})
-			if len(candidates) == 4 {
+			if len(candidates) == relatedCandidateLimit {
 				break
 			}
+		}
+	}
+
+	artist := strings.ToLower(oneLine(current.Uploader))
+	for _, queued := range p.QueueSnapshot() {
+		if artist != "" && strings.EqualFold(artist, oneLine(queued.Uploader)) {
+			candidates = appendDistinctRelatedTrack(candidates, current, queued)
+		}
+		if len(candidates) == relatedCandidateLimit {
+			break
 		}
 	}
 
@@ -201,7 +210,24 @@ func (b *Bot) loadRelatedThumbnails(ctx context.Context, p *music.Player, curren
 		}(index, candidate)
 	}
 	wait.Wait()
-	return cards
+	return completeRelatedThumbnailCards(cards)
+}
+
+func completeRelatedThumbnailCards(cards []relatedThumbnail) []relatedThumbnail {
+	available := make([]relatedThumbnail, 0, relatedCardCount)
+	for _, card := range cards {
+		if card.cover != nil && oneLine(card.track.Title) != "" {
+			available = append(available, card)
+		}
+	}
+	if len(available) == 0 {
+		return nil
+	}
+	uniqueCount := len(available)
+	for len(available) < relatedCardCount {
+		available = append(available, available[len(available)%uniqueCount])
+	}
+	return available[:relatedCardCount]
 }
 
 func appendDistinctRelatedTrack(tracks []music.Track, current, candidate music.Track) []music.Track {

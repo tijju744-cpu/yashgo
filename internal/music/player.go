@@ -45,10 +45,10 @@ const (
 	frameDuration   = 20 * time.Millisecond
 	framesPerPacket = 960
 	// readAheadFrames is how much decoded audio is buffered in front of the
-	// sender (5 s), so a slow yt-dlp/HTTP read cannot starve the RTP stream.
-	readAheadFrames = 250
-	// prebufferFrames is the lead required before the first packet is sent.
-	prebufferFrames = 5
+	// sender (10 s), so a slow yt-dlp/HTTP read cannot starve the RTP stream.
+	readAheadFrames = 500
+	// prebufferFrames adds a short lead without delaying the first audible frame.
+	prebufferFrames = 10
 )
 
 func (m LoopMode) String() string {
@@ -205,6 +205,7 @@ func (p *Player) EnqueueWithStatus(tracks []Track) (int, bool, error) {
 	p.mu.Unlock()
 	if added > 0 {
 		p.signal()
+		p.prefetchNextQueuedTrack()
 	}
 	return added, startsNow, err
 }
@@ -220,6 +221,7 @@ func (p *Player) EnqueueIfIdle(tracks []Track) (int, error) {
 	p.mu.Unlock()
 	if added > 0 {
 		p.signal()
+		p.prefetchNextQueuedTrack()
 	}
 	return added, err
 }
@@ -255,6 +257,22 @@ func (p *Player) enqueueLocked(tracks []Track) (int, error) {
 		}
 	}
 	return added, err
+}
+
+func (p *Player) prefetchNextQueuedTrack() {
+	prefetcher, ok := p.res.(interface {
+		Prefetch(context.Context, string)
+	})
+	if !ok {
+		return
+	}
+	p.mu.Lock()
+	next, ok := p.queue.Peek()
+	p.mu.Unlock()
+	if !ok {
+		return
+	}
+	go prefetcher.Prefetch(p.ctx, next.URL)
 }
 
 func (p *Player) signal() {
@@ -580,6 +598,7 @@ func (p *Player) Close(reason string) {
 // run is the playback loop: it plays tracks back to back until the player is
 // closed.
 func (p *Player) run() {
+	suppressQueueEnd := false
 	for {
 		if p.ctx.Err() != nil {
 			return
@@ -590,6 +609,14 @@ func (p *Player) run() {
 			track, ok := p.queue.Pop()
 			if !ok {
 				p.playing = false
+				if suppressQueueEnd {
+					suppressQueueEnd = false
+					p.mu.Unlock()
+					if p.idleWait() {
+						return
+					}
+					continue
+				}
 				p.mu.Unlock()
 				p.hooks.OnQueueEnd(p)
 				if p.idleWait() {
@@ -598,11 +625,16 @@ func (p *Player) run() {
 				continue
 			}
 			p.current = &track
+			select {
+			case <-p.wake:
+			default:
+			}
 			p.trackReady = false
 			p.baseOffset = 0
 			p.sentFrames = 0
 			p.paused = false
 			p.playing = true
+			suppressQueueEnd = false
 			p.mu.Unlock()
 			p.hooks.OnTrackStart(p, track)
 			continue
@@ -651,6 +683,9 @@ func (p *Player) run() {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			p.log.Warn("stream failed", "chat", p.chat.ID, "title", current.Title, "err", err)
 			p.hooks.OnError(p, err)
+			if !forceSkip {
+				suppressQueueEnd = true
+			}
 		}
 	}
 }
@@ -783,7 +818,7 @@ func (p *Player) streamTrack(track Track) error {
 		}
 	}()
 
-	// Wait for a small lead before the first packet goes out.
+	// Wait for a lead before the first packet goes out.
 	prebufferDeadline := time.Now().Add(time.Second)
 	for len(packets) < prebufferFrames && time.Now().Before(prebufferDeadline) {
 		select {
@@ -824,9 +859,9 @@ func (p *Player) streamTrack(track Track) error {
 			return err
 		}
 
-		// Pace on absolute deadlines so the stream never drifts faster or
-		// slower than real time, and resync after a pause.
-		nextSend = nextSend.Add(frameDuration)
+		// Pace on absolute deadlines and rebase when late. Catching up by
+		// sending several packets back-to-back causes audible glitches.
+		nextSend = nextFrameDeadline(nextSend, time.Now())
 		if wait := time.Until(nextSend); wait > 0 {
 			timer := time.NewTimer(wait)
 			select {
@@ -835,8 +870,6 @@ func (p *Player) streamTrack(track Track) error {
 				return ctx.Err()
 			case <-timer.C:
 			}
-		} else if wait < -10*frameDuration {
-			nextSend = time.Now()
 		}
 
 		// One frame is always 960 samples at 48 kHz and the counters continue
@@ -872,6 +905,14 @@ func (p *Player) streamTrack(track Track) error {
 			p.hooks.OnTrackReady(p, track)
 		}
 	}
+}
+
+func nextFrameDeadline(previous, now time.Time) time.Time {
+	next := previous.Add(frameDuration)
+	if next.Before(now) {
+		return now
+	}
+	return next
 }
 
 func (p *Player) waitWhilePaused(ctx context.Context) error {

@@ -8,6 +8,8 @@ session.json
 bot-session.json
 session*.json
 data/*.json.tmp
+cookies.txt
+cookies*.txt
 
 # runtime data
 data/

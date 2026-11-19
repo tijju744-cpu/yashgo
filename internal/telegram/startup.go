@@ -44,11 +44,15 @@ func deviceConfig() telegram.DeviceConfig {
 
 // New builds the bot. Connections start in Run.
 func New(cfg *config.Config, log *slog.Logger) (*Bot, error) {
+	yt := ytdl.New(cfg.YTDLPPath, cfg.SearchResults, log.With("module", "ytdl"))
+	if err := yt.SetCookiesFile(cfg.YTDLPCookiesFile); err != nil {
+		return nil, err
+	}
+
 	st, err := store.Open(cfg, log.With("module", "store"))
 	if err != nil {
 		return nil, err
 	}
-	yt := ytdl.New(cfg.YTDLPPath, cfg.SearchResults, log.With("module", "ytdl"))
 
 	assistantDispatcher := tg.NewUpdateDispatcher()
 	b := &Bot{

@@ -31,6 +31,7 @@ func (b *Bot) adminHelpText() string {
 		p + "seekback [secs] — ʙᴀᴄᴋᴡᴀʀᴅ sᴇᴇᴋ ᴛʜᴇ sᴛʀᴇᴀᴍ.",
 		p + "reload — ʀᴇꜰʀᴇsʜ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ.",
 		p + "admin play [on/off] — only group admins can start playback when on.",
+		p + "addcookies — show how to configure a local yt-dlp cookies file.",
 	}
 	lines = append(lines, p+"setlog on|off — log playback events in this chat")
 	return helpCard("ADMIN", lines) + "\n\n▸ Group admins only."

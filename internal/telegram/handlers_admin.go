@@ -50,16 +50,30 @@ func (b *Bot) cmdAdmin(c *cmdCtx, args string) {
 	}
 	switch strings.ToLower(fields[1]) {
 	case "on", "enable", "enabled", "true", "1":
-		_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.PlayAdminOnly = true })
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.PlayAdminOnly = true }); err != nil {
+			b.say(c, "❌ Could not save admin-only play setting: "+err.Error())
+			return
+		}
 		b.say(c, "🔐 Admin-only play is ON — only group admins can start playback.")
 		b.audit(c.chatID, "🔐 Admin-only play enabled")
 	case "off", "disable", "disabled", "false", "0":
-		_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.PlayAdminOnly = false })
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.PlayAdminOnly = false }); err != nil {
+			b.say(c, "❌ Could not save admin-only play setting: "+err.Error())
+			return
+		}
 		b.say(c, "🔓 Admin-only play is OFF — everyone can start playback.")
 		b.audit(c.chatID, "🔓 Admin-only play disabled")
 	default:
 		b.say(c, usage)
 	}
+}
+
+// cmdAddCookies explains the safe, host-local cookie configuration.
+func (b *Bot) cmdAddCookies(c *cmdCtx) {
+	if !b.requireAdmin(c) {
+		return
+	}
+	b.say(c, "🔐 Cookies are account sign-in credentials, so uploading them through Telegram is disabled. Put cookies.txt on the bot host, set YTDLP_COOKIES_FILE to its absolute path in .env, then restart the bot. Never share or commit the cookie file.")
 }
 
 // targetUserID resolves a command target from a numeric id or a replied message.

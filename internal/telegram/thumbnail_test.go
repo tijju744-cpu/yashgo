@@ -8,9 +8,22 @@
 package telegram
 
 import (
+	"image"
 	"net/url"
 	"testing"
 )
+
+func TestPreferHigherResolutionThumbnail(t *testing.T) {
+	small := image.NewRGBA(image.Rect(0, 0, 120, 90))
+	large := image.NewRGBA(image.Rect(0, 0, 480, 360))
+
+	if got := preferHigherResolutionThumbnail(small, large); got != large {
+		t.Fatal("higher-resolution thumbnail was not preferred")
+	}
+	if got := preferHigherResolutionThumbnail(large, small); got != large {
+		t.Fatal("lower-resolution thumbnail replaced the best thumbnail")
+	}
+}
 
 func TestTrustedThumbnailURL(t *testing.T) {
 	tests := []struct {
