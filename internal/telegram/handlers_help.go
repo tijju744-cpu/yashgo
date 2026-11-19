@@ -113,7 +113,7 @@ func (b *Bot) playHelpText() string {
 	lines := []string{
 		"<u>⚙️ PLAY COMMANDS :</u>",
 		"",
-		p + "autoplay on|off : QUEUE HINDI SONGS RELATED TO THE LAST TRACK.",
+		p + "autoplay on|off : QUEUE A RELATED SONG IN THE SAME LANGUAGE AS THE LAST TRACK.",
 		"",
 		p + "mood on|off : OPEN OR DISABLE THE HINDI MOOD PLAYLIST BUTTONS.",
 		"",

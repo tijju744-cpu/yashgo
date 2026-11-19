@@ -14,6 +14,7 @@ import (
 
 	"gomusicbot/internal/music"
 	"gomusicbot/internal/store"
+	"gomusicbot/internal/ytdl"
 )
 
 func (b *Bot) cmdAutoplay(c *cmdCtx, args string) {
@@ -51,14 +52,14 @@ func (b *Bot) cmdAutoplay(c *cmdCtx, args string) {
 			if !playing && player.QueueLength() == 0 {
 				if _, ok := b.lastTrackFor(c.chatID); ok {
 					player.Wake()
-					b.say(c, "🔁 Related autoplay is on. The queue is empty, so I'm searching for a Hindi song related to the last track.")
+					b.say(c, "🔁 Related autoplay is on. The queue is empty, so I'm searching for a song in the same language as the last track.")
 				} else {
-					b.say(c, "🔁 Related autoplay is on. Play a song first; I'll search for related Hindi songs when the queue ends.")
+					b.say(c, "🔁 Related autoplay is on. Play a song first; I'll search for related songs in the same language when the queue ends.")
 				}
 				return
 			}
 		}
-		b.say(c, "🔁 Related autoplay is on. A related Hindi song will be added when the queue ends.")
+		b.say(c, "🔁 Related autoplay is on. A related song in the same language will be added when the queue ends.")
 	case "off", "disable", "disabled":
 		if err := b.store.Update(c.chatID, func(ch *store.Chat) {
 			ch.AutoPlay = false
@@ -79,11 +80,11 @@ func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {
 		return false
 	}
 
+	query, language := relatedAutoplayQuery(previous)
 	title := autoplayTitleKey(previous.Title)
 	if title == "" {
 		title = previous.Title
 	}
-	query := "songs similar to " + title
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -96,6 +97,10 @@ func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {
 	for pass := 0; pass < 2; pass++ {
 		for _, info := range infos {
 			if info.Live || info.Duration <= 0 {
+				continue
+			}
+			if !matchesAutoplayLanguage(language, info) {
+				b.log.Info("related autoplay skipped different-language result", "chat", p.ChatID(), "language", language, "title", info.Title, "uploader", info.Uploader)
 				continue
 			}
 			if isAutoplayNoiseResult(info.Title) {
@@ -149,6 +154,56 @@ func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {
 	}
 
 	return false
+}
+
+func relatedAutoplayQuery(track music.Track) (string, string) {
+	title := autoplayTitleKey(track.Title)
+	if title == "" {
+		title = track.Title
+	}
+	language := autoplayLanguage(track)
+	if language != "" {
+		return language + " songs similar to " + title, language
+	}
+	return "songs similar to " + title, ""
+}
+
+func autoplayLanguage(track music.Track) string {
+	metadata := strings.ToLower(strings.Join([]string{track.Title, track.Artist, track.Uploader}, " "))
+	for _, language := range []struct {
+		name    string
+		markers []string
+	}{
+		{name: "Bhojpuri", markers: []string{"bhojpuri", "bhojpuriya", "भोजपुरी"}},
+		{name: "Hindi", markers: []string{"hindi", "bollywood", "हिंदी", "हिन्दी"}},
+		{name: "Punjabi", markers: []string{"punjabi", "ਪੰਜਾਬੀ"}},
+		{name: "Tamil", markers: []string{"tamil", "தமிழ்"}},
+		{name: "Telugu", markers: []string{"telugu", "తెలుగు"}},
+		{name: "Bengali", markers: []string{"bengali", "bangla", "বাংলা"}},
+		{name: "Marathi", markers: []string{"marathi", "मराठी"}},
+		{name: "Gujarati", markers: []string{"gujarati", "ગુજરાતી"}},
+		{name: "Kannada", markers: []string{"kannada", "ಕನ್ನಡ"}},
+		{name: "Malayalam", markers: []string{"malayalam", "മലയാളം"}},
+		{name: "Urdu", markers: []string{"urdu", "اردو"}},
+	} {
+		for _, marker := range language.markers {
+			if strings.Contains(metadata, marker) {
+				return language.name
+			}
+		}
+	}
+	return ""
+}
+
+func matchesAutoplayLanguage(language string, info ytdl.Info) bool {
+	if language == "" {
+		return true
+	}
+	return strings.EqualFold(autoplayLanguage(music.Track{
+		Title:    info.Title,
+		Artist:   info.Artist,
+		Uploader: info.Uploader,
+	}), language)
 }
 
 func isAutoplayNoiseResult(title string) bool {

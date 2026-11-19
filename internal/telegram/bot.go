@@ -592,7 +592,7 @@ func (b *Bot) OnQueueEnd(p *music.Player) {
 				return
 			}
 			if b.store.Get(p.ChatID()).AutoPlay {
-				b.notify(p.Chat().Peer, "⚠️ Autoplay couldn't find a related Hindi track.")
+				b.notify(p.Chat().Peer, "⚠️ Autoplay couldn't find another related track in the same language.")
 			}
 		}
 	}

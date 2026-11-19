@@ -180,6 +180,38 @@ func TestAutoplayQueryTitleDropsHindiVideoMetadata(t *testing.T) {
 	}
 }
 
+func TestRelatedAutoplayKeepsBhojpuriLanguage(t *testing.T) {
+	previous := music.Track{
+		Title:    "Chhalakata Hamar Jawaniya | Bhojpuri Song",
+		Uploader: "Bhojpuri Music",
+	}
+	query, language := relatedAutoplayQuery(previous)
+	if language != "Bhojpuri" || query != "Bhojpuri songs similar to chhalakata hamar jawaniya" {
+		t.Fatalf("related autoplay query = %q, language = %q", query, language)
+	}
+
+	if !matchesAutoplayLanguage(language, ytdl.Info{
+		Title:    "New Regional Hit",
+		Uploader: "Wave Music Bhojpuri",
+	}) {
+		t.Fatal("Bhojpuri result should be allowed when its uploader identifies the language")
+	}
+	for _, result := range []ytdl.Info{
+		{Title: "Hindi Song", Uploader: "T-Series"},
+		{Title: "Regional Song", Uploader: "Unknown Music"},
+	} {
+		if matchesAutoplayLanguage(language, result) {
+			t.Errorf("non-Bhojpuri or unidentified result should be rejected: %+v", result)
+		}
+	}
+}
+
+func TestRelatedAutoplayDetectsBhojpuriInDevanagari(t *testing.T) {
+	if got := autoplayLanguage(music.Track{Title: "भोजपुरी गाना नया"}); got != "Bhojpuri" {
+		t.Fatalf("autoplay language = %q, want Bhojpuri", got)
+	}
+}
+
 func TestAutoplaySkipsDJRemixAndCompilationResults(t *testing.T) {
 	for _, title := range []string{
 		"Galat Baat Hai #Dj Remix Song || Dj Gana || Trending Dj",
