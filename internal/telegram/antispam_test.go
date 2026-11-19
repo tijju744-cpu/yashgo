@@ -25,15 +25,18 @@ func TestSpamGuardDropsReplays(t *testing.T) {
 	}
 }
 
-func TestSpamGuardDropsRepeatedCommand(t *testing.T) {
+func TestSpamGuardDropsRepeatedCommandFromSameUserOnly(t *testing.T) {
 	g := newSpamGuard()
 	if !g.allowCommand(100, 1, "start", "") {
 		t.Fatal("first command should pass")
 	}
-	if g.allowCommand(100, 2, "start", "") {
-		t.Fatal("same command in the same chat should be dropped")
+	if g.allowCommand(100, 1, "start", "") {
+		t.Fatal("same user's repeated command in the same chat should be dropped")
 	}
-	if !g.allowCommand(200, 2, "start", "") {
+	if !g.allowCommand(100, 2, "start", "") {
+		t.Fatal("another user should not be blocked by the first user's command")
+	}
+	if !g.allowCommand(200, 3, "start", "") {
 		t.Fatal("same command in another chat should pass")
 	}
 }

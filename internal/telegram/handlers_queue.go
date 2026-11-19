@@ -71,6 +71,9 @@ func (b *Bot) cmdQueue(c *cmdCtx, args string) {
 }
 
 func (b *Bot) cmdRemove(c *cmdCtx, args string) {
+	if !b.requireAdmin(c) {
+		return
+	}
 	p := b.requirePlayer(c)
 	if p == nil {
 		return
@@ -89,6 +92,9 @@ func (b *Bot) cmdRemove(c *cmdCtx, args string) {
 }
 
 func (b *Bot) cmdMove(c *cmdCtx, args string) {
+	if !b.requireAdmin(c) {
+		return
+	}
 	p := b.requirePlayer(c)
 	if p == nil {
 		return
@@ -112,6 +118,9 @@ func (b *Bot) cmdMove(c *cmdCtx, args string) {
 }
 
 func (b *Bot) cmdClear(c *cmdCtx) {
+	if !b.requireAdmin(c) {
+		return
+	}
 	p := b.requirePlayer(c)
 	if p == nil {
 		return

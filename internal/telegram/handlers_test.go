@@ -8,10 +8,61 @@
 package telegram
 
 import (
+	"fmt"
 	"testing"
 
+	"github.com/gotd/td/tgerr"
 	"gomusicbot/internal/config"
+	"gomusicbot/internal/store"
 )
+
+func TestUpdateVoiceCallSessionResetsAutoplayOnlyOnCallChange(t *testing.T) {
+	settings := &store.Chat{AutoPlay: true}
+	if !updateVoiceCallSession(settings, 101) {
+		t.Fatal("legacy autoplay setting should be reset when its call is unknown")
+	}
+	if settings.AutoPlay || settings.VoiceCallID != 101 {
+		t.Fatalf("legacy settings = %+v, want autoplay disabled and call 101", settings)
+	}
+
+	pending := &store.Chat{VoiceCallID: 101, AutoPlay: true, AutoPlayPending: true}
+	if updateVoiceCallSession(pending, 202) {
+		t.Fatal("explicitly enabled pending autoplay should carry into the next call")
+	}
+	if !pending.AutoPlay || pending.AutoPlayPending || pending.VoiceCallID != 202 {
+		t.Fatalf("pending settings = %+v, want autoplay enabled and bound to call 202", pending)
+	}
+
+	if updateVoiceCallSession(pending, 202) {
+		t.Fatal("same voice call should not reset autoplay")
+	}
+	if !pending.AutoPlay {
+		t.Fatal("autoplay should remain enabled for the same voice call")
+	}
+
+	if !updateVoiceCallSession(pending, 303) {
+		t.Fatal("restarted voice call should reset autoplay")
+	}
+	if pending.AutoPlay || pending.VoiceCallID != 303 {
+		t.Fatalf("restarted voice call settings = %+v, want autoplay disabled and call 303", pending)
+	}
+}
+
+func TestRetryableGroupCallJoinError(t *testing.T) {
+	transient := fmt.Errorf("join group call: %w", tgerr.New(500, "INTERDC_CALL_ERROR_5"))
+	if !retryableGroupCallJoinError(transient) {
+		t.Fatal("expected INTERDC_CALL_ERROR 500 to be retried")
+	}
+
+	for _, err := range []error{
+		tgerr.New(500, "PARTICIPANT_JOIN_MISSING"),
+		tgerr.New(400, "INTERDC_CALL_ERROR_5"),
+	} {
+		if retryableGroupCallJoinError(err) {
+			t.Fatalf("unexpected retry for %v", err)
+		}
+	}
+}
 
 func TestPingMarkupIncludesConfiguredSupportButton(t *testing.T) {
 	bot := &Bot{cfg: &config.Config{SupportURL: "https://t.me/supportgroup"}}
@@ -25,6 +76,49 @@ func TestPingMarkupIncludesConfiguredSupportButton(t *testing.T) {
 	button := markup[0][0]
 	if button["text"] != "『 ꜱᴜᴘᴘᴏʀᴛ 』" || button["url"] != "https://t.me/supportgroup" {
 		t.Fatalf("support button = %#v", button)
+	}
+}
+
+func TestRandomStartImageReturnsConfiguredURL(t *testing.T) {
+	if got := randomStartImage(nil, ""); got != "" {
+		t.Fatalf("randomStartImage(nil) = %q, want empty", got)
+	}
+	images := []string{"https://one.example/a.jpg", "https://two.example/b.jpg"}
+	previous := ""
+	for range 20 {
+		got := randomStartImage(images, previous)
+		if got != images[0] && got != images[1] {
+			t.Fatalf("randomStartImage returned unconfigured URL %q", got)
+		}
+		if got == previous {
+			t.Fatalf("image repeated consecutively: %q", got)
+		}
+		previous = got
+	}
+	if got := randomStartImage(images[:1], images[0]); got != images[0] {
+		t.Fatalf("single configured image = %q, want %q", got, images[0])
+	}
+}
+
+func TestStartImageCandidatesIncludeFallbacksWithoutRepeatingLastImage(t *testing.T) {
+	images := []string{"https://one.example/a.jpg", "https://two.example/b.jpg", "https://three.example/c.jpg"}
+	for range 20 {
+		candidates := startImageCandidates(images, images[0])
+		if len(candidates) != len(images) {
+			t.Fatalf("candidate count = %d, want %d", len(candidates), len(images))
+		}
+		if candidates[0] == images[0] {
+			t.Fatalf("last image %q was selected first again", images[0])
+		}
+		seen := make(map[string]bool, len(images))
+		for _, candidate := range candidates {
+			seen[candidate] = true
+		}
+		for _, image := range images {
+			if !seen[image] {
+				t.Errorf("fallback candidates omitted %q", image)
+			}
+		}
 	}
 }
 

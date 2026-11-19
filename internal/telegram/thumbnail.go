@@ -25,7 +25,10 @@ import (
 	"gomusicbot/internal/music"
 )
 
-const maxThumbnailSize = 4 << 20
+const (
+	maxThumbnailSize   = 4 << 20
+	trackThumbnailWait = 8 * time.Second
+)
 
 func loadTrackThumbnail(ctx context.Context, rawURL string) (image.Image, error) {
 	if strings.TrimSpace(rawURL) == "" {
@@ -89,13 +92,16 @@ func loadTrackThumbnail(ctx context.Context, rawURL string) (image.Image, error)
 }
 
 func loadBestTrackThumbnail(ctx context.Context, track music.Track) (image.Image, error) {
+	ctx, cancel := context.WithTimeout(ctx, trackThumbnailWait)
+	defer cancel()
+
 	youtubeURLs := youtubeThumbnailURLs(track.URL)
 	candidates := make([]string, 0, len(youtubeURLs)+1)
-	if len(youtubeURLs) > 0 {
-		candidates = append(candidates, youtubeURLs[0])
-	}
 	if track.Thumbnail != "" {
 		candidates = append(candidates, track.Thumbnail)
+	}
+	if len(youtubeURLs) > 0 {
+		candidates = append(candidates, youtubeURLs[0])
 	}
 	if len(youtubeURLs) > 1 {
 		candidates = append(candidates, youtubeURLs[1])

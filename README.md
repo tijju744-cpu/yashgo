@@ -44,7 +44,7 @@ gaane stream karta hai — Go + MTProto (gotd) + ffmpeg + yt-dlp se.
 - 📝 **Logs** — structured `slog` logs (text on stdout + JSON file), optional
   Telegram audit log (`LOG_CHAT`) aur per-chat `/setlog on|off`.
 - 🔐 **Admin commands** — `/setlog` sirf chat admins ya `ADMINS` env wale users ke liye.
-- 🐳 **Docker** ready (ffmpeg + yt-dlp image ke andar).
+- 🐳 **Docker, Heroku worker aur Linux VPS** deployment configs included.
 
 ---
 
@@ -143,8 +143,8 @@ brew install ffmpeg yt-dlp
 | `/ping` | bot online hai ya nahi check karo |
 | `/play <query \| link>` | audio track/playlist queue karo (search bhi karta hai) |
 | `/vplay <query \| link>` | audio ke saath video ko active, non-RTMP voice chat me presentation ke roop me stream karo |
-| `/autoplay on\|off` | queue khali hone par last track se related Hindi song queue karo |
-| `/mood on\|off` | Sad/Happy/Study/Party/Sleep/Workout/Focus mood buttons; har selection ~30–40 min queue karta hai |
+| `/autoplay on\|off` | queue khali hone par last track se related Hindi song queue karo; voice chat restart par autoplay off ho jayega |
+| `/mood on\|off` | Sad/Happy/Study/Party/Sleep/Workout/Focus mood buttons; har selection 30–40 min target karta hai, kam unique songs mile toh short playlist queue hoti hai |
 | `/lofi [mood]` | 24/7 lofi radio (default `LOFI_URL`) ya `lofi <mood>` search |
 | `/search <query>` | top results dikhata hai |
 | `/pause`, `/resume` | pause / continue |
@@ -253,8 +253,71 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-Session aur settings `./data` me mount hote hain, isliye restart par login
-dobara nahi maangta. Voice chat ke liye `network_mode: host` rakha gaya hai.
+Linux VPS par session, bot session, settings aur logs `./data` me persist hote
+hain. `network_mode: host` Telegram voice-chat media ke liye use hota hai;
+Docker Compose ka yeh mode Linux VPS par supported hai.
+
+---
+
+## ☁️ Heroku
+
+Heroku par app ko **worker dyno** ke roop me deploy karo; is app ko web server
+ki zaroorat nahi hai aur yeh `$PORT` par listen nahi karta.
+
+1. Heroku CLI se container-stack app banao (ya existing app par stack set karo):
+
+   ```bash
+   heroku create YOUR_APP_NAME --stack container
+   # Existing app ke liye:
+   heroku stack:set container -a YOUR_APP_NAME
+   ```
+
+2. Credentials ko Heroku config vars me set karo; unhe Git me commit mat karo.
+   Hosting par interactive login ke bajaye `ASSISTANT_SESSION` use karo:
+
+   ```bash
+   heroku config:set TG_APP_ID=YOUR_APP_ID TG_APP_HASH=YOUR_APP_HASH \
+     ASSISTANT_SESSION='YOUR_STRING_SESSION' -a YOUR_APP_NAME
+   ```
+
+   `BOT_TOKEN` optional hai. Heroku par assistant commands handle kar sakta hai,
+   isliye persistent bot authorization ki zaroorat na ho to ise unset rakho.
+   Heroku ka filesystem temporary hota hai: assistant session
+   `ASSISTANT_SESSION` config var se load hota hai, jabki local JSON file, logs
+   aur bot-token session `/tmp` par reset ho sakte hain. Chat settings ko dyno
+   restarts ke baad rakhne ke liye `MONGODB_URI` configure karo.
+
+3. Root me maujood `heroku.yml` Docker image ko `worker` process type se deploy
+   karta hai:
+
+   ```bash
+   git push heroku main
+   heroku ps:scale worker=1 -a YOUR_APP_NAME
+   heroku logs --tail -a YOUR_APP_NAME
+   ```
+
+Heroku networking par Telegram voice-chat UDP media ki availability account
+aur runtime ke hisaab se vary kar sakti hai. Agar assistant call me join na ho
+ya media stream na chale, Linux VPS use karo.
+
+---
+
+## 🖥 Linux VPS
+
+Docker + Docker Compose plugin install karke repo par:
+
+```bash
+cp .env.example .env
+# .env me TG_APP_ID, TG_APP_HASH aur ASSISTANT_SESSION set karo
+mkdir -p data
+sudo docker compose up -d --build
+sudo docker compose logs -f
+```
+
+`.env` aur `data/` ko private rakho. Compose container ko restart policy ke saath
+chalata hai aur Telegram session ko disk par persist karta hai. VPS firewall me
+incoming application port kholne ki zaroorat nahi hai; outbound Telegram access
+aur DNS working hona chahiye.
 
 ---
 

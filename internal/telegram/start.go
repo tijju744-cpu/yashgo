@@ -11,6 +11,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	stdhtml "html"
+	"math/rand"
 	"strings"
 
 	"github.com/gotd/td/telegram/message"
@@ -18,8 +20,21 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-// startTemplate is the /start card. {user} and {bot} are replaced at send time.
-const startTemplate = `★ ʜєʏ {user}
+// startTemplate is the /start card. {user} and {image} are replaced at send time.
+const startTemplate = `
+<h2>Hey {user} 🪶</h2>
+
+<table bordered compact>
+<tr><td align="center">This is <b>Yash Go Music</b>. ♪ [ No Ads ] ♪. A music player bot with some awesome and useful features. Click on the help button for more info.</td></tr>
+</table>
+
+{image}
+
+<table bordered compact>
+<tr><td align="center"><i>Use the buttons below to go inside or back.</i></td></tr>
+</table>`
+
+const startFallbackTemplate = `★ ʜєʏ {user}
 
 ❖ ɪ ᴀᴍ {bot} ʏᴏᴜʀ ᴍᴜꜱɪᴄ ᴘʟᴀʏєʀ ʙᴏᴛ 🎧
 
@@ -35,22 +50,39 @@ const startTemplate = `★ ʜєʏ {user}
 
 ▸ ᴍᴏʀє ɪɴꜰᴏ → ᴛᴀᴘ ʜєʟᴘ ʙᴜᴛᴛᴏɴ.`
 
-// cmdStart sends the styled welcome card with inline buttons.
+// cmdStart sends the rich welcome card with inline buttons.
 func (b *Bot) cmdStart(c *cmdCtx) {
 	api := b.commandAPI()
 	if api == nil {
 		return
 	}
-	text := strings.ReplaceAll(startTemplate, "{user}", displayName(c.userName))
-	text = strings.ReplaceAll(text, "{bot}", b.botDisplayName())
+	fallbackText := b.startFallbackCardText(c.userName)
 
-	// The card ships as a video message so the intro clip plays inline.
-	if video := strings.TrimSpace(b.cfg.StartVideo); video != "" && b.apiSender != nil {
+	if b.apiSender != nil {
 		if chatID := chatIDOfInputPeer(c.peer); chatID != 0 {
-			if err := b.apiSender.sendVideo(c.ctx, chatID, video, text, 0, "HTML", b.startMarkupJSON()); err == nil {
-				return
-			} else {
-				b.log.Warn("could not send start video, falling back to text", "err", err)
+			images := b.nextStartImages()
+			for _, image := range images {
+				if err := b.apiSender.sendRichMessage(c.ctx, chatID, b.startRichMessage(c.userName, image), b.startMarkupJSON()); err == nil {
+					b.rememberStartImage(image)
+					return
+				} else {
+					b.log.Warn("could not send rich start card with image, trying another image", "image", image, "err", err)
+				}
+			}
+			for _, image := range images {
+				if err := b.apiSender.sendPhotoURL(c.ctx, chatID, image, fallbackText, "HTML", b.startMarkupJSON()); err == nil {
+					b.rememberStartImage(image)
+					return
+				} else {
+					b.log.Warn("could not send start photo, trying another image", "image", image, "err", err)
+				}
+			}
+			if len(images) == 0 {
+				if err := b.apiSender.sendRichMessage(c.ctx, chatID, b.startRichMessage(c.userName, ""), b.startMarkupJSON()); err == nil {
+					return
+				} else {
+					b.log.Warn("could not send rich start card", "err", err)
+				}
 			}
 		}
 	}
@@ -59,7 +91,7 @@ func (b *Bot) cmdStart(c *cmdCtx) {
 		return nil, errors.New("no user resolver")
 	}
 	sender := message.NewSender(api)
-	_, err := sender.To(c.peer).Markup(b.startMarkup()).StyledText(c.ctx, html.String(resolver, text))
+	_, err := sender.To(c.peer).Markup(b.startMarkup()).StyledText(c.ctx, html.String(resolver, fallbackText))
 	if err == nil {
 		return
 	}
@@ -68,28 +100,121 @@ func (b *Bot) cmdStart(c *cmdCtx) {
 	if chatID == 0 || b.apiSender == nil {
 		return
 	}
-	if apiErr := b.apiSender.sendText(c.ctx, chatID, text, 0, "HTML", b.startMarkupJSON()); apiErr != nil {
+	if apiErr := b.apiSender.sendText(c.ctx, chatID, fallbackText, 0, "HTML", b.startMarkupJSON()); apiErr != nil {
 		b.log.Warn("could not send start card", "err", apiErr)
 	}
 }
 
+func (b *Bot) nextStartImages() []string {
+	b.startImageMu.Lock()
+	defer b.startImageMu.Unlock()
+	return startImageCandidates(b.cfg.StartImages, b.lastStartImage)
+}
+
+func (b *Bot) rememberStartImage(image string) {
+	b.startImageMu.Lock()
+	b.lastStartImage = image
+	b.startImageMu.Unlock()
+}
+
+func (b *Bot) lastStartImageURL() string {
+	b.startImageMu.Lock()
+	defer b.startImageMu.Unlock()
+	return b.lastStartImage
+}
+
+func startImageCandidates(images []string, previous string) []string {
+	seen := make(map[string]struct{}, len(images))
+	candidates := make([]string, 0, len(images))
+	for _, image := range images {
+		image = strings.TrimSpace(image)
+		if image == "" {
+			continue
+		}
+		if _, ok := seen[image]; ok {
+			continue
+		}
+		seen[image] = struct{}{}
+		candidates = append(candidates, image)
+	}
+	rand.Shuffle(len(candidates), func(i, j int) {
+		candidates[i], candidates[j] = candidates[j], candidates[i]
+	})
+	if len(candidates) > 1 && candidates[0] == previous {
+		candidates[0], candidates[1] = candidates[1], candidates[0]
+	}
+	return candidates
+}
+
+func randomStartImage(images []string, previous string) string {
+	candidates := startImageCandidates(images, previous)
+	if len(candidates) == 0 {
+		return ""
+	}
+	return candidates[0]
+}
+
 // startMarkupJSON is the Bot API representation of startMarkup.
-// startCardText renders the start card for the given display name.
-func (b *Bot) startCardText(name string) string {
-	text := strings.ReplaceAll(startTemplate, "{user}", displayName(name))
-	return strings.ReplaceAll(text, "{bot}", b.botDisplayName())
+func (b *Bot) startCardTextWithImage(name, image string) string {
+	imageHTML := ""
+	if strings.TrimSpace(image) != "" {
+		imageHTML = `<img src="tg://photo?id=startphoto"/>`
+	}
+	return strings.NewReplacer(
+		"{user}", `<i><b>`+stdhtml.EscapeString(displayName(name))+`</b></i>`,
+		"{image}", imageHTML,
+	).Replace(startTemplate)
+}
+
+func (b *Bot) startRichMessage(name, photoSource string) map[string]any {
+	richMessage := map[string]any{
+		"html": b.startCardTextWithImage(name, photoSource),
+	}
+	if photoSource = strings.TrimSpace(photoSource); photoSource != "" {
+		richMessage["media"] = []map[string]any{
+			{
+				"id": "startphoto",
+				"media": map[string]any{
+					"type":  "photo",
+					"media": photoSource,
+				},
+			},
+		}
+	}
+	return richMessage
+}
+
+func (b *Bot) startFallbackCardText(name string) string {
+	return strings.NewReplacer(
+		"{user}", stdhtml.EscapeString(displayName(name)),
+		"{bot}", stdhtml.EscapeString(b.botDisplayName()),
+	).Replace(startFallbackTemplate)
+}
+
+func (b *Bot) editStartCard(ctx context.Context, peer tg.InputPeerClass, msgID int, name string) error {
+	if peer == nil || msgID == 0 {
+		return errors.New("no message to edit")
+	}
+	if chatID := chatIDOfInputPeer(peer); chatID != 0 && b.apiSender != nil {
+		if err := b.apiSender.editRichMessage(ctx, chatID, msgID, b.startRichMessage(name, b.lastStartImageURL()), b.startMarkupJSON()); err == nil {
+			return nil
+		} else {
+			b.log.Debug("could not edit rich start card", "err", err)
+		}
+	}
+	return b.editCard(ctx, peer, msgID, b.startFallbackCardText(name), b.startMarkup(), b.startMarkupJSON())
 }
 
 func (b *Bot) startMarkupJSON() map[string]any {
 	addURL, owner, support := b.startLinks()
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{
-			{{"text": "『 ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ 』", "url": addURL}},
+			{{"text": "『 ADD ME TO YOUR GROUP 』", "url": addURL}},
 			{
-				{"text": "『 ᴏᴡɴᴇʀ 』", "url": owner},
-				{"text": "『 ꜱᴜᴘᴘᴏʀᴛ 』", "url": support},
+				{"text": "『 OWNER 』", "url": owner},
+				{"text": "『 SUPPORT 』", "url": support},
 			},
-			{{"text": "『 ʜᴇʟᴘ & ᴄᴏᴍᴍᴀɴᴅꜱ 』", "callback_data": "help"}},
+			{{"text": "『 HELP & COMMANDS 』", "callback_data": "help"}},
 		},
 	}
 }
@@ -131,17 +256,16 @@ func (b *Bot) startLinks() (addURL, owner, support string) {
 // startMarkup builds the three button rows of the start card.
 func (b *Bot) startMarkup() tg.ReplyMarkupClass {
 	addURL, owner, support := b.startLinks()
-
 	rows := []tg.KeyboardInlineButtonRow{
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "『 ᴀᴅᴅ ᴍᴇ ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ 』", Type: &tg.InlineButtonTypeURL{URL: addURL}},
+			{Text: "『 ADD ME TO YOUR GROUP 』", Type: &tg.InlineButtonTypeURL{URL: addURL}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "『 ᴏᴡɴᴇʀ 』", Type: &tg.InlineButtonTypeURL{URL: owner}},
-			{Text: "『 ꜱᴜᴘᴘᴏʀᴛ 』", Type: &tg.InlineButtonTypeURL{URL: support}},
+			{Text: "『 OWNER 』", Type: &tg.InlineButtonTypeURL{URL: owner}},
+			{Text: "『 SUPPORT 』", Type: &tg.InlineButtonTypeURL{URL: support}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "『 ʜᴇʟᴘ & ᴄᴏᴍᴍᴀɴᴅꜱ 』", Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
+			{Text: "『 HELP & COMMANDS 』", Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
 		}},
 	}
 	return &tg.ReplyInlineMarkup{Rows: rows}
@@ -285,7 +409,7 @@ func (b *Bot) editCard(ctx context.Context, peer tg.InputPeerClass, msgID int, t
 		} else {
 			b.log.Debug("could not edit card text", "err", err)
 		}
-		// The /start card is a video, so its card has a caption instead of text.
+		// The /start card is a photo, so its text is stored in the caption.
 		if err := b.apiSender.editCaption(ctx, chatID, msgID, text, "HTML", markupJSON); err == nil {
 			return nil
 		}
@@ -386,7 +510,7 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			}
 		}
 		answer("Start")
-		if err := b.editCard(ctx, peer, q.MsgID, b.startCardText(name), b.startMarkup(), b.startMarkupJSON()); err != nil {
+		if err := b.editStartCard(ctx, peer, q.MsgID, name); err != nil {
 			b.log.Warn("could not open start", "err", err)
 		}
 	case "general", "play", "queue", "admin", "audio", "voice", "auth", "lang":

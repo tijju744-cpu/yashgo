@@ -25,10 +25,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/calls"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	"gomusicbot/internal/config"
 	"gomusicbot/internal/music"
@@ -91,8 +93,12 @@ type Bot struct {
 	broadcasting    bool
 	broadcastCancel context.CancelFunc
 
-	lastTrackMu sync.RWMutex
-	lastTrack   map[int64]music.Track
+	lastTrackMu  sync.RWMutex
+	lastTrack    map[int64]music.Track
+	recentTracks map[int64][]autoplayHistoryEntry
+
+	startImageMu   sync.Mutex
+	lastStartImage string
 
 	presentationMu sync.Mutex
 	presentations  map[int64]*videoPresentationRun
@@ -507,20 +513,20 @@ func (b *Bot) audit(chatID int64, text string) {
 	}
 }
 
-// OnTrackStart is the music.Hooks implementation.
+// OnTrackStart begins/stops video presentation alongside audio playback.
 func (b *Bot) OnTrackStart(p *music.Player, t music.Track) {
-	b.log.Info("track start", "chat", p.ChatID(), "title", t.Title)
+	b.log.Info("track selected for playback", "chat", p.ChatID(), "title", t.Title, "artist", autoplayArtistKey(t.Artist, t.Uploader), "loop", p.Loop().String(), "autoplay", b.store.Get(p.ChatID()).AutoPlay)
 	if t.Video {
 		b.startVideoPresentation(p, t, 0)
 	} else {
 		b.stopVideoPresentation(p.ChatID())
 	}
-	b.lastTrackMu.Lock()
-	if b.lastTrack == nil {
-		b.lastTrack = make(map[int64]music.Track)
-	}
-	b.lastTrack[p.ChatID()] = t
-	b.lastTrackMu.Unlock()
+}
+
+// OnTrackReady is called after the first audio packet reaches the group call.
+func (b *Bot) OnTrackReady(p *music.Player, t music.Track) {
+	b.log.Info("track stream ready", "chat", p.ChatID(), "title", t.Title)
+	b.rememberPlayedTrack(p.ChatID(), t)
 	b.store.IncPlayed(p.ChatID())
 	if t.RequesterName != "" {
 		b.audit(p.ChatID(), fmt.Sprintf("▶️ %s (by %s)", t.Title, t.RequesterName))
@@ -563,7 +569,8 @@ func (b *Bot) OnTrackStart(p *music.Player, t music.Track) {
 // OnQueueEnd is the music.Hooks implementation.
 func (b *Bot) OnQueueEnd(p *music.Player) {
 	b.stopVideoPresentation(p.ChatID())
-	b.log.Info("queue finished", "chat", p.ChatID(), "played", p.TracksPlayed())
+	settings := b.store.Get(p.ChatID())
+	b.log.Info("queue finished", "chat", p.ChatID(), "played", p.TracksPlayed(), "autoplay", settings.AutoPlay, "loop", p.Loop().String())
 	b.waitForPlayRequest(p.ChatID())
 	if p.QueueLength() > 0 {
 		return
@@ -594,6 +601,7 @@ func (b *Bot) OnQueueEnd(p *music.Player) {
 }
 
 func (b *Bot) OnTrackLoop(p *music.Player, track music.Track) {
+	b.log.Info("track repeated by loop mode", "chat", p.ChatID(), "title", track.Title, "loop", p.Loop().String())
 	if track.Video {
 		b.startVideoPresentation(p, track, 0)
 	}
@@ -690,6 +698,163 @@ func (b *Bot) lastTrackFor(chatID int64) (music.Track, bool) {
 	return track, ok
 }
 
+const autoplayHistoryLimit = 50
+
+type autoplayHistoryEntry struct {
+	videoKey  string
+	titleKey  string
+	artistKey string
+}
+
+func (b *Bot) rememberPlayedTrack(chatID int64, track music.Track) {
+	entry := autoplayHistoryEntry{
+		videoKey:  videoKey(track.URL),
+		titleKey:  autoplayTitleKey(track.Title),
+		artistKey: autoplayArtistKey(track.Artist, track.Uploader),
+	}
+	b.lastTrackMu.Lock()
+	defer b.lastTrackMu.Unlock()
+	if b.lastTrack == nil {
+		b.lastTrack = make(map[int64]music.Track)
+	}
+	b.lastTrack[chatID] = track
+	if entry.videoKey == "" && entry.titleKey == "" {
+		return
+	}
+	if b.recentTracks == nil {
+		b.recentTracks = make(map[int64][]autoplayHistoryEntry)
+	}
+	history := b.recentTracks[chatID]
+	if len(history) > 0 && entry.videoKey != "" && history[len(history)-1].videoKey == entry.videoKey {
+		if entry.titleKey != "" {
+			history[len(history)-1].titleKey = entry.titleKey
+		}
+		if entry.artistKey != "" {
+			history[len(history)-1].artistKey = entry.artistKey
+		}
+		b.recentTracks[chatID] = history
+		return
+	}
+	history = append(history, entry)
+	if len(history) > autoplayHistoryLimit {
+		history = append([]autoplayHistoryEntry(nil), history[len(history)-autoplayHistoryLimit:]...)
+	}
+	b.recentTracks[chatID] = history
+}
+
+func (b *Bot) recentlyPlayedTrack(chatID int64, rawURL, title string) bool {
+	candidate := autoplayHistoryEntry{
+		videoKey: videoKey(rawURL),
+		titleKey: autoplayTitleKey(title),
+	}
+	if candidate.videoKey == "" && candidate.titleKey == "" {
+		return false
+	}
+	b.lastTrackMu.RLock()
+	defer b.lastTrackMu.RUnlock()
+	for _, recent := range b.recentTracks[chatID] {
+		if candidate.videoKey != "" && recent.videoKey == candidate.videoKey ||
+			autoplayTitlesMatch(candidate.titleKey, recent.titleKey) {
+			return true
+		}
+	}
+	return false
+}
+
+func autoplayTitlesMatch(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	aWords, bWords := strings.Fields(a), strings.Fields(b)
+	if len(aWords) > len(bWords) {
+		aWords, bWords = bWords, aWords
+	}
+	if len(aWords) < 2 {
+		return false
+	}
+	minimumRun := len(aWords)
+	if minimumRun > 3 {
+		minimumRun = 3
+	}
+	for start := 0; start+minimumRun <= len(aWords); start++ {
+		for candidateStart := 0; candidateStart+minimumRun <= len(bWords); candidateStart++ {
+			matched := true
+			for offset := 0; offset < minimumRun; offset++ {
+				if aWords[start+offset] != bWords[candidateStart+offset] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func autoplayTitleKey(title string) string {
+	title = strings.ToLower(title)
+	if separator := strings.Index(title, "|"); separator >= 0 {
+		title = title[:separator]
+	}
+	for _, decoration := range []string{
+		"official music video", "official video", "official audio",
+		"lyrical video", "lyrics video", "full video", "full song",
+		"lyrical", "lyrics", "remastered", "4k", "hd", "video", "audio",
+		"full", "song", "with",
+		"ऑफिशियल वीडियो", "फुल वीडियो", "फुल सॉन्ग", "लिरिकल", "ऑडियो", "गीत",
+	} {
+		title = strings.ReplaceAll(title, decoration, " ")
+	}
+	words := strings.FieldsFunc(title, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+	})
+	return strings.Join(words, " ")
+}
+
+const autoplayArtistLookback = 5
+
+func autoplayArtistKey(artist, uploader string) string {
+	if strings.TrimSpace(artist) == "" {
+		artist = uploader
+	}
+	words := strings.FieldsFunc(strings.ToLower(artist), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+	})
+	normalized := words[:0]
+	for _, word := range words {
+		switch word {
+		case "official", "topic", "vevo":
+			continue
+		default:
+			normalized = append(normalized, word)
+		}
+	}
+	return strings.Join(normalized, " ")
+}
+
+func (b *Bot) recentlyPlayedArtist(chatID int64, artistKey string) bool {
+	if artistKey == "" {
+		return false
+	}
+	b.lastTrackMu.RLock()
+	defer b.lastTrackMu.RUnlock()
+	history := b.recentTracks[chatID]
+	if len(history) > autoplayArtistLookback {
+		history = history[len(history)-autoplayArtistLookback:]
+	}
+	for _, recent := range history {
+		if recent.artistKey == artistKey {
+			return true
+		}
+	}
+	return false
+}
+
 // streamChannelPlay enqueues the next track of the connected channel.
 func (b *Bot) streamChannelPlay(p *music.Player, channel string) bool {
 	url := channelPlayURL(channel)
@@ -714,6 +879,7 @@ func (b *Bot) streamChannelPlay(p *music.Player, channel string) bool {
 			URL:           info.WebpageURL,
 			Duration:      info.Duration,
 			Uploader:      info.Uploader,
+			Artist:        info.Artist,
 			Thumbnail:     info.Thumbnail,
 			Live:          info.Live,
 			RequesterName: "channel play",
@@ -915,6 +1081,25 @@ func sameCallReference(a, b *tg.InputGroupCall) bool {
 	return a != nil && b != nil && a.ID == b.ID && a.AccessHash == b.AccessHash
 }
 
+func updateVoiceCallSession(settings *store.Chat, callID int64) bool {
+	if callID == 0 || settings.VoiceCallID == callID {
+		settings.AutoPlayPending = false
+		return false
+	}
+	resetAutoplay := settings.AutoPlay && !settings.AutoPlayPending
+	if resetAutoplay {
+		settings.AutoPlay = false
+	}
+	settings.VoiceCallID = callID
+	settings.AutoPlayPending = false
+	return resetAutoplay
+}
+
+func retryableGroupCallJoinError(err error) bool {
+	rpcErr, ok := tgerr.As(err)
+	return ok && rpcErr.Code == 500 && rpcErr.Type == "INTERDC_CALL_ERROR"
+}
+
 // joinCall joins the active voice chat of the given chat with the assistant.
 func (b *Bot) joinCall(ctx context.Context, chat music.ChatInfo) (*calls.GroupCall, error) {
 	if chat.Call == nil {
@@ -929,17 +1114,37 @@ func (b *Bot) joinCall(ctx context.Context, chat music.ChatInfo) (*calls.GroupCa
 		return nil, errors.New("assistant account is not loaded")
 	}
 
-	groupCall := calls.NewGroupCall(api, calls.Options{})
-	groupCall.Register(b.assistantDispatcher)
-
 	joinAs := &tg.InputPeerUser{UserID: self.ID, AccessHash: self.AccessHash}
 	joinCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	if err := groupCall.Join(joinCtx, chat.Call, joinAs); err != nil {
-		return nil, fmt.Errorf("voice chat join: %w", err)
+	const maxAttempts = 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		groupCall := calls.NewGroupCall(api, calls.Options{})
+		if err := groupCall.Join(joinCtx, chat.Call, joinAs); err != nil {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if cleanupErr := groupCall.Leave(cleanupCtx); cleanupErr != nil {
+				b.log.Warn("could not clean up failed voice chat join", "chat", chat.ID, "err", cleanupErr)
+			}
+			cleanupCancel()
+
+			if attempt == maxAttempts || !retryableGroupCallJoinError(err) {
+				return nil, fmt.Errorf("voice chat join: %w", err)
+			}
+			b.log.Warn("temporary voice chat join error; retrying", "chat", chat.ID, "attempt", attempt, "err", err)
+			timer := time.NewTimer(time.Duration(attempt) * time.Second)
+			select {
+			case <-joinCtx.Done():
+				timer.Stop()
+				return nil, fmt.Errorf("voice chat join: %w", joinCtx.Err())
+			case <-timer.C:
+			}
+			continue
+		}
+		groupCall.Register(b.assistantDispatcher)
+		b.log.Info("joined voice chat", "chat", chat.ID, "call", chat.Call.ID)
+		return groupCall, nil
 	}
-	b.log.Info("joined voice chat", "chat", chat.ID, "call", chat.Call.ID)
-	return groupCall, nil
+	return nil, errors.New("voice chat join failed after retries")
 }
 
 // ensurePlayer joins the call when needed and returns the chat player.
@@ -957,6 +1162,21 @@ func (b *Bot) ensurePlayer(c *cmdCtx) (*music.Player, bool, error) {
 	if err != nil {
 		b.log.Warn("could not prepare player", "chat", chatIDOf(c.msg.PeerID), "err", err)
 		return nil, false, err
+	}
+	if chat.Call != nil {
+		settings := b.store.Get(chat.ID)
+		if settings.VoiceCallID != chat.Call.ID || settings.AutoPlayPending {
+			resetAutoplay := false
+			if err := b.store.Update(chat.ID, func(ch *store.Chat) {
+				resetAutoplay = updateVoiceCallSession(ch, chat.Call.ID)
+			}); err != nil {
+				b.log.Warn("could not update voice chat session", "chat", chat.ID, "call", chat.Call.ID, "err", err)
+				return nil, false, fmt.Errorf("update voice chat session: %w", err)
+			}
+			if resetAutoplay {
+				b.log.Info("related autoplay reset after voice chat restart", "chat", chat.ID, "call", chat.Call.ID)
+			}
+		}
 	}
 	created := true
 	if existing := b.manager.Get(chat.ID); existing != nil && !existing.Closed() {

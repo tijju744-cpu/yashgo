@@ -68,7 +68,11 @@ func Start(ctx context.Context, ffmpegPath, url string, opts Options) (*Stream, 
 }
 
 func buildArgs(url string, opts Options) []string {
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-probesize", "1048576",
+		"-analyzeduration", "1000000",
+	}
 	// Connection resilience options only exist for HTTP(S) inputs; ffmpeg
 	// refuses to start when they are passed for a local file.
 	if isHTTP(url) {

@@ -53,8 +53,13 @@ func newBotAPISender(token string, log *slog.Logger) *botAPISender {
 
 // sendText posts text (optionally HTML with inline markup) to a chat id.
 func (s *botAPISender) sendText(ctx context.Context, chatID int64, text string, replyTo int, parseMode string, markup any) error {
+	_, err := s.sendTextWithID(ctx, chatID, text, replyTo, parseMode, markup)
+	return err
+}
+
+func (s *botAPISender) sendTextWithID(ctx context.Context, chatID int64, text string, replyTo int, parseMode string, markup any) (int, error) {
 	if s == nil || chatID == 0 {
-		return errors.New("bot api: no token or chat id")
+		return 0, errors.New("bot api: no token or chat id")
 	}
 	payload := map[string]any{
 		"chat_id":                  chatID,
@@ -70,7 +75,28 @@ func (s *botAPISender) sendText(ctx context.Context, chatID int64, text string, 
 	if markup != nil {
 		payload["reply_markup"] = markup
 	}
-	return s.post(ctx, "sendMessage", payload)
+	var result struct {
+		MessageID int `json:"message_id"`
+	}
+	if err := s.call(ctx, "sendMessage", payload, &result); err != nil {
+		return 0, err
+	}
+	return result.MessageID, nil
+}
+
+// sendRichMessage posts a Telegram rich message with optional reply markup.
+func (s *botAPISender) sendRichMessage(ctx context.Context, chatID int64, richMessage map[string]any, markup any) error {
+	if s == nil || chatID == 0 || len(richMessage) == 0 {
+		return errors.New("bot api: missing token, chat id or rich message")
+	}
+	payload := map[string]any{
+		"chat_id":      chatID,
+		"rich_message": richMessage,
+	}
+	if markup != nil {
+		payload["reply_markup"] = markup
+	}
+	return s.post(ctx, "sendRichMessage", payload)
 }
 
 func (s *botAPISender) copyMessage(ctx context.Context, chatID, fromChatID int64, messageID int) error {
@@ -84,20 +110,15 @@ func (s *botAPISender) copyMessage(ctx context.Context, chatID, fromChatID int64
 	})
 }
 
-// sendVideo posts a video by URL with a caption and optional inline markup.
-// Telegram fetches the URL itself, so nothing is downloaded by the bot.
-func (s *botAPISender) sendVideo(ctx context.Context, chatID int64, videoURL, caption string, replyTo int, parseMode string, markup any) error {
-	if s == nil || chatID == 0 || strings.TrimSpace(videoURL) == "" {
-		return errors.New("bot api: no token, chat id or video url")
+// sendPhotoURL asks Telegram to fetch the photo URL and posts it with a caption.
+func (s *botAPISender) sendPhotoURL(ctx context.Context, chatID int64, photoURL, caption, parseMode string, markup any) error {
+	if s == nil || chatID == 0 || strings.TrimSpace(photoURL) == "" {
+		return errors.New("bot api: no token, chat id or photo url")
 	}
 	payload := map[string]any{
-		"chat_id":            chatID,
-		"video":              videoURL,
-		"caption":            caption,
-		"supports_streaming": true,
-	}
-	if replyTo != 0 {
-		payload["reply_parameters"] = map[string]any{"message_id": replyTo}
+		"chat_id": chatID,
+		"photo":   photoURL,
+		"caption": caption,
 	}
 	if parseMode != "" {
 		payload["parse_mode"] = parseMode
@@ -105,7 +126,7 @@ func (s *botAPISender) sendVideo(ctx context.Context, chatID int64, videoURL, ca
 	if markup != nil {
 		payload["reply_markup"] = markup
 	}
-	return s.post(ctx, "sendVideo", payload)
+	return s.post(ctx, "sendPhoto", payload)
 }
 
 func (s *botAPISender) sendPhoto(ctx context.Context, chatID int64, photo []byte, caption string, markup any) error {
@@ -178,6 +199,22 @@ func (s *botAPISender) editText(ctx context.Context, chatID int64, messageID int
 	}
 	if parseMode != "" {
 		payload["parse_mode"] = parseMode
+	}
+	if markup != nil {
+		payload["reply_markup"] = markup
+	}
+	return ignoreUnmodified(s.post(ctx, "editMessageText", payload))
+}
+
+// editRichMessage replaces a message's content with Telegram rich HTML.
+func (s *botAPISender) editRichMessage(ctx context.Context, chatID int64, messageID int, richMessage map[string]any, markup any) error {
+	if s == nil || chatID == 0 || messageID == 0 || len(richMessage) == 0 {
+		return errors.New("bot api: missing token, chat id, message id or rich message")
+	}
+	payload := map[string]any{
+		"chat_id":      chatID,
+		"message_id":   messageID,
+		"rich_message": richMessage,
 	}
 	if markup != nil {
 		payload["reply_markup"] = markup

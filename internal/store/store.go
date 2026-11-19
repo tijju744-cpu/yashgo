@@ -25,13 +25,15 @@ import (
 
 // Chat is the stored configuration of one chat.
 type Chat struct {
-	Volume        int    `json:"volume,omitempty" bson:"volume,omitempty"`
-	Stay247       bool   `json:"stay_247,omitempty" bson:"stay_247,omitempty"`
-	AutoPlay      bool   `json:"auto_play,omitempty" bson:"auto_play,omitempty"`
-	MoodEnabled   bool   `json:"mood_enabled,omitempty" bson:"mood_enabled,omitempty"`
-	LogEnabled    bool   `json:"log_enabled,omitempty" bson:"log_enabled,omitempty"`
-	Loop          string `json:"loop,omitempty" bson:"loop,omitempty"`
-	PlayAdminOnly bool   `json:"play_admin_only,omitempty" bson:"play_admin_only,omitempty"`
+	Volume          int    `json:"volume,omitempty" bson:"volume,omitempty"`
+	Stay247         bool   `json:"stay_247,omitempty" bson:"stay_247,omitempty"`
+	AutoPlay        bool   `json:"auto_play,omitempty" bson:"auto_play,omitempty"`
+	VoiceCallID     int64  `json:"voice_call_id,omitempty" bson:"voice_call_id,omitempty"`
+	AutoPlayPending bool   `json:"auto_play_pending,omitempty" bson:"auto_play_pending,omitempty"`
+	MoodEnabled     bool   `json:"mood_enabled,omitempty" bson:"mood_enabled,omitempty"`
+	LogEnabled      bool   `json:"log_enabled,omitempty" bson:"log_enabled,omitempty"`
+	Loop            string `json:"loop,omitempty" bson:"loop,omitempty"`
+	PlayAdminOnly   bool   `json:"play_admin_only,omitempty" bson:"play_admin_only,omitempty"`
 	// AuthUsers may use admin commands without group admin rights.
 	AuthUsers []int64 `json:"auth_users,omitempty" bson:"auth_users,omitempty"`
 	// Lang is the chat language tag (only "en" is supported today).

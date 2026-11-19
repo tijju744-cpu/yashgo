@@ -48,7 +48,7 @@ const (
 	// sender (5 s), so a slow yt-dlp/HTTP read cannot starve the RTP stream.
 	readAheadFrames = 250
 	// prebufferFrames is the lead required before the first packet is sent.
-	prebufferFrames = 15
+	prebufferFrames = 5
 )
 
 func (m LoopMode) String() string {
@@ -84,6 +84,7 @@ type Resolver interface {
 // Hooks are the chat facing callbacks of a player.
 type Hooks interface {
 	OnTrackStart(p *Player, t Track)
+	OnTrackReady(p *Player, t Track)
 	OnQueueEnd(p *Player)
 	OnError(p *Player, err error)
 }
@@ -129,6 +130,7 @@ type Player struct {
 	baseOffset   time.Duration
 	sentFrames   int64
 	tracksPlayed int
+	trackReady   bool
 	closed       bool
 
 	// RTP state is kept for the whole player lifetime so a filter/volume
@@ -190,13 +192,21 @@ func (p *Player) Chat() ChatInfo { return p.chat }
 
 // Enqueue appends tracks to the queue and wakes the playback loop.
 func (p *Player) Enqueue(tracks []Track) (int, error) {
+	added, _, err := p.EnqueueWithStatus(tracks)
+	return added, err
+}
+
+// EnqueueWithStatus appends tracks and reports whether playback was idle.
+func (p *Player) EnqueueWithStatus(tracks []Track) (int, bool, error) {
 	p.mu.Lock()
+	startsNow := p.current == nil && p.queue.Len() == 0
 	added, err := p.enqueueLocked(tracks)
+	startsNow = startsNow && added > 0
 	p.mu.Unlock()
 	if added > 0 {
 		p.signal()
 	}
-	return added, err
+	return added, startsNow, err
 }
 
 // EnqueueIfIdle queues tracks only if nothing is currently playing or queued.
@@ -542,6 +552,7 @@ func (p *Player) Close(reason string) {
 		gc := p.gc
 		p.gc = nil
 		p.current = nil
+		p.trackReady = false
 		p.queue.Clear()
 		cancel := p.trackCancel
 		p.mu.Unlock()
@@ -587,6 +598,7 @@ func (p *Player) run() {
 				continue
 			}
 			p.current = &track
+			p.trackReady = false
 			p.baseOffset = 0
 			p.sentFrames = 0
 			p.paused = false
@@ -772,7 +784,7 @@ func (p *Player) streamTrack(track Track) error {
 	}()
 
 	// Wait for a small lead before the first packet goes out.
-	prebufferDeadline := time.Now().Add(2500 * time.Millisecond)
+	prebufferDeadline := time.Now().Add(time.Second)
 	for len(packets) < prebufferFrames && time.Now().Before(prebufferDeadline) {
 		select {
 		case <-ctx.Done():
@@ -853,7 +865,12 @@ func (p *Player) streamTrack(track Track) error {
 
 		p.mu.Lock()
 		p.sentFrames++
+		trackReady := !p.trackReady
+		p.trackReady = true
 		p.mu.Unlock()
+		if trackReady {
+			p.hooks.OnTrackReady(p, track)
+		}
 	}
 }
 

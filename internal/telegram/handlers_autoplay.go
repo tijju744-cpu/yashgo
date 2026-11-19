@@ -29,7 +29,19 @@ func (b *Bot) cmdAutoplay(c *cmdCtx, args string) {
 		}
 		b.say(c, "🔁 Related autoplay: "+state+"\nUsage: "+b.cfg.Prefix+"autoplay on|off")
 	case "on", "enable", "enabled":
-		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.AutoPlay = true }); err != nil {
+		callID := int64(0)
+		pending := true
+		if chat, err := b.chatInfo(c.ctx, c.entities, c.msg.PeerID); err == nil && chat.Call != nil {
+			callID = chat.Call.ID
+			pending = false
+		}
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) {
+			ch.AutoPlay = true
+			ch.AutoPlayPending = pending
+			if !pending {
+				ch.VoiceCallID = callID
+			}
+		}); err != nil {
 			b.log.Warn("could not enable related autoplay", "chat", c.chatID, "err", err)
 			b.say(c, "❌ Could not save autoplay setting.")
 			return
@@ -48,7 +60,10 @@ func (b *Bot) cmdAutoplay(c *cmdCtx, args string) {
 		}
 		b.say(c, "🔁 Related autoplay is on. A related Hindi song will be added when the queue ends.")
 	case "off", "disable", "disabled":
-		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.AutoPlay = false }); err != nil {
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) {
+			ch.AutoPlay = false
+			ch.AutoPlayPending = false
+		}); err != nil {
 			b.log.Warn("could not disable related autoplay", "chat", c.chatID, "err", err)
 			b.say(c, "❌ Could not save autoplay setting.")
 			return
@@ -63,48 +78,90 @@ func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {
 	if !b.store.Get(p.ChatID()).AutoPlay {
 		return false
 	}
-	query := "Hindi songs similar to " + previous.Title
-	if uploader := strings.TrimSpace(previous.Uploader); uploader != "" {
-		query += " by " + uploader
+
+	title := autoplayTitleKey(previous.Title)
+	if title == "" {
+		title = previous.Title
 	}
+	query := "songs similar to " + title
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	infos, err := b.yt.Search(ctx, query, 15)
+	infos, err := b.yt.Search(ctx, query, 25)
 	if err != nil {
 		b.log.Warn("related autoplay search failed", "chat", p.ChatID(), "title", previous.Title, "err", err)
 		return false
 	}
 
-	for _, info := range infos {
-		if info.Live || info.Duration <= 0 || isSameVideo(info.WebpageURL, previous.URL) {
-			continue
-		}
-		if !b.store.Get(p.ChatID()).AutoPlay {
-			return false
-		}
-		track := music.Track{
-			Title:         info.Title,
-			URL:           info.WebpageURL,
-			Duration:      info.Duration,
-			Uploader:      info.Uploader,
-			Thumbnail:     info.Thumbnail,
-			RequesterName: "related autoplay",
-		}
-		added, err := b.enqueueAutomaticIfIdle(p, []music.Track{track})
-		if err != nil {
-			b.log.Warn("could not enqueue related autoplay track", "chat", p.ChatID(), "err", err)
-			return false
-		}
-		if added > 0 {
-			b.log.Info("related autoplay queued", "chat", p.ChatID(), "title", track.Title)
-			b.audit(p.ChatID(), "🔁 related autoplay: "+track.Title)
-			return true
-		}
-		if p.QueueLength() > 0 {
-			return false
+	for pass := 0; pass < 2; pass++ {
+		for _, info := range infos {
+			if info.Live || info.Duration <= 0 {
+				continue
+			}
+			if isAutoplayNoiseResult(info.Title) {
+				b.log.Info("related autoplay skipped remix or compilation", "chat", p.ChatID(), "title", info.Title)
+				continue
+			}
+			if isSameVideo(info.WebpageURL, previous.URL) ||
+				b.recentlyPlayedTrack(p.ChatID(), info.WebpageURL, info.Title) {
+				b.log.Info("related autoplay skipped repeated song", "chat", p.ChatID(), "title", info.Title)
+				continue
+			}
+			artistKey := autoplayArtistKey(info.Artist, info.Uploader)
+			recentArtist := b.recentlyPlayedArtist(p.ChatID(), artistKey)
+			if (pass == 0 && recentArtist) || (pass == 1 && !recentArtist) {
+				if recentArtist {
+					b.log.Info("related autoplay skipped recent artist", "chat", p.ChatID(), "artist", artistKey, "title", info.Title)
+				}
+				continue
+			}
+			if !b.store.Get(p.ChatID()).AutoPlay {
+				return false
+			}
+
+			track := music.Track{
+				Title:         info.Title,
+				URL:           info.WebpageURL,
+				Duration:      info.Duration,
+				Uploader:      info.Uploader,
+				Artist:        info.Artist,
+				Thumbnail:     info.Thumbnail,
+				RequesterName: "related autoplay",
+			}
+			if recentArtist {
+				b.log.Info("related autoplay using recent artist fallback", "chat", p.ChatID(), "artist", artistKey, "title", track.Title)
+			}
+			added, err := b.enqueueAutomaticIfIdle(p, []music.Track{track})
+			if err != nil {
+				b.log.Warn("could not enqueue related autoplay track", "chat", p.ChatID(), "err", err)
+				return false
+			}
+
+			if added > 0 {
+				b.log.Info("related autoplay queued", "chat", p.ChatID(), "title", track.Title)
+				b.audit(p.ChatID(), "🔁 related autoplay: "+track.Title)
+				return true
+			}
+			if p.QueueLength() > 0 {
+				return false
+			}
 		}
 	}
 
+	return false
+}
+
+func isAutoplayNoiseResult(title string) bool {
+	title = strings.ToLower(title)
+	for _, marker := range []string{
+		"dj remix", "dj song", "trending dj", "nonstop", "non stop",
+		"mashup", "full album", "jukebox", "karaoke", "status video",
+		"reaction", "reacting to", "reacts to", "review of",
+		"डीजे", "रीमिक्स", "माशअप", "नॉनस्टॉप",
+	} {
+		if strings.Contains(title, marker) {
+			return true
+		}
+	}
 	return false
 }

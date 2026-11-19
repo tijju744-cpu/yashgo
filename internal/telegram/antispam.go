@@ -58,14 +58,14 @@ func (g *spamGuard) allowUpdate(chatID int64, msgID int) bool {
 	return true
 }
 
-// allowCommand reports whether a command should be handled. Repeats of the same
-// command in a chat, and machine-gun commands from one user, are dropped.
+// allowCommand reports whether a command should be handled. Repeats from the
+// same user in a chat, and machine-gun commands from one user, are dropped.
 func (g *spamGuard) allowCommand(chatID, userID int64, name, args string) bool {
 	if g == nil {
 		return true
 	}
 	now := time.Now()
-	cmdKey := fmt.Sprintf("%d:%s:%s", chatID, name, args)
+	cmdKey := fmt.Sprintf("%d:%d:%s:%s", chatID, userID, name, args)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()

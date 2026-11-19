@@ -19,6 +19,7 @@ type Track struct {
 	URL           string
 	Duration      time.Duration
 	Uploader      string
+	Artist        string
 	Thumbnail     string
 	Live          bool
 	Video         bool

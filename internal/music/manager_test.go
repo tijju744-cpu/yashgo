@@ -21,6 +21,7 @@ import (
 type managerTestHooks struct{}
 
 func (managerTestHooks) OnTrackStart(*Player, Track) {}
+func (managerTestHooks) OnTrackReady(*Player, Track) {}
 func (managerTestHooks) OnQueueEnd(*Player)          {}
 func (managerTestHooks) OnError(*Player, error)      {}
 

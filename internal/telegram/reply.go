@@ -13,11 +13,137 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gotd/td/tg"
 )
 
 const maxMessageLength = 3800
+const loadingMessageText = "🪽 𝓛𝓸𝓪𝓭𝓲𝓷𝓰... 💫"
+
+type loadingMessage struct {
+	bot       *Bot
+	peer      tg.InputPeerClass
+	api       *tg.Client
+	botAPI    *botAPISender
+	chatID    int64
+	messageID int
+	startedAt time.Time
+	stop      chan struct{}
+	done      chan struct{}
+	once      sync.Once
+}
+
+func (b *Bot) startLoading(c *cmdCtx) *loadingMessage {
+	if c == nil || c.peer == nil {
+		return nil
+	}
+
+	handle := &loadingMessage{
+		bot:       b,
+		peer:      c.peer,
+		startedAt: time.Now(),
+		stop:      make(chan struct{}),
+		done:      make(chan struct{}),
+	}
+	handle.chatID = chatIDOfInputPeer(c.peer)
+
+	if b.apiSender != nil {
+		id, err := b.apiSender.sendTextWithID(c.ctx, handle.chatID, loadingMessageText, c.replyTo, "", nil)
+		if err == nil && id > 0 {
+			handle.botAPI = b.apiSender
+			handle.messageID = id
+			b.log.Debug("loading indicator started", "chat", c.chatID, "message", id)
+			go handle.animate()
+			return handle
+		}
+		if err != nil {
+			b.log.Warn("could not send loading message", "err", err)
+		}
+	}
+
+	api := b.commandAPI()
+	if api == nil {
+		api = b.assistantAPIClient()
+	}
+	if api != nil {
+		id, err := sendMessage(c.ctx, api, c.peer, c.replyTo, loadingMessageText)
+		if err == nil && id > 0 {
+			handle.api = api
+			handle.messageID = id
+			b.log.Debug("loading indicator started", "chat", c.chatID, "message", id)
+			go handle.animate()
+			return handle
+		}
+		if err != nil {
+			b.log.Warn("could not send loading message", "err", err)
+		}
+	}
+	return nil
+}
+
+func (m *loadingMessage) animate() {
+	defer close(m.done)
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+
+	dots := 1
+	for {
+		select {
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			text := "🪽 𝓛𝓸𝓪𝓭𝓲𝓷𝓰" + strings.Repeat(".", dots) + " 💫"
+			if err := m.edit(text); err != nil {
+				m.bot.log.Warn("could not animate loading message", "err", err)
+				return
+			}
+			dots = dots%3 + 1
+		}
+	}
+}
+
+func (m *loadingMessage) edit(text string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if m.api != nil {
+		_, err := m.api.MessagesEditMessage(ctx, &tg.MessagesEditMessageRequest{
+			Peer:    m.peer,
+			ID:      m.messageID,
+			Message: text,
+		})
+		return err
+	}
+	return m.botAPI.editText(ctx, m.chatID, m.messageID, text, "", nil)
+}
+
+func (m *loadingMessage) finish() {
+	if m == nil {
+		return
+	}
+	m.once.Do(func() {
+		close(m.stop)
+		<-m.done
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		if m.api != nil {
+			_, err = m.api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{
+				Revoke: true,
+				ID:     []int{m.messageID},
+			})
+		} else {
+			err = m.botAPI.deleteMessage(ctx, m.chatID, m.messageID)
+		}
+		if err != nil {
+			m.bot.log.Warn("could not delete loading message", "err", err)
+		} else {
+			m.bot.log.Info("loading indicator deleted", "chat", m.chatID, "message", m.messageID, "duration", time.Since(m.startedAt))
+		}
+	})
+}
 
 // reply sends text into the chat, optionally as a reply to replyTo.
 func (b *Bot) reply(ctx context.Context, peer tg.InputPeerClass, replyTo int, text string) int {

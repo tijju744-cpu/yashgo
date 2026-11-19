@@ -5,7 +5,13 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      DATA_FILE: /app/data/chats.json
+      SESSION_FILE: /app/data/session.json
+      BOT_SESSION_FILE: /app/data/bot-session.json
+      LOG_FILE: /app/data/logs/bot.log
     volumes:
       - ./data:/app/data
+    stop_grace_period: 30s
     # The assistant needs a direct route to Telegram's voice servers.
     network_mode: host

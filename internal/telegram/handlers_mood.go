@@ -60,7 +60,7 @@ func (b *Bot) cmdMood(c *cmdCtx, args string) {
 			return
 		}
 		if err := b.sendStyled(c.ctx, c.peer, c.replyTo,
-			"🎧 <b>Choose a Hindi mood</b>\nEach selection queues about 30–40 minutes of songs after the current queue.",
+			"🎧 <b>Choose a Hindi mood</b>\nEach selection aims for 30–40 minutes after the current queue; shorter playlists are queued when fewer unique songs are available.",
 			b.moodMarkup(), b.moodMarkupJSON()); err != nil {
 			b.log.Warn("could not send mood menu", "chat", c.chatID, "err", err)
 			b.say(c, "🎧 Mood selection is on. Use /mood on to open the buttons again.")
@@ -198,8 +198,8 @@ func (b *Bot) queueMood(c *cmdCtx, mood moodOption) error {
 		}
 	}
 	tracks, total := selectMoodTracks(infos, known, c.userID, c.userName)
-	if total < moodMinDuration {
-		return fmt.Errorf("could only find %s of unique tracks; need at least 30 minutes", music.FormatDuration(total))
+	if err := validateMoodTracks(mood.key, tracks); err != nil {
+		return err
 	}
 
 	player, created, err := b.ensurePlayer(c)
@@ -219,7 +219,18 @@ func (b *Bot) queueMood(c *cmdCtx, mood moodOption) error {
 	if created {
 		b.audit(c.chatID, "🔊 Assistant joined the voice chat")
 	}
-	b.reply(c.ctx, c.peer, c.replyTo, fmt.Sprintf("🎧 Hindi %s playlist queued: %d tracks, about %s.", mood.key, added, music.FormatDuration(total)))
+	message := fmt.Sprintf("🎧 Hindi %s playlist queued: %d tracks, about %s.", mood.key, added, music.FormatDuration(total))
+	if total < moodMinDuration {
+		message = fmt.Sprintf("🎧 Only %s of unique songs were found, so I queued the %d available %s tracks.", music.FormatDuration(total), added, mood.key)
+	}
+	b.reply(c.ctx, c.peer, c.replyTo, message)
+	return nil
+}
+
+func validateMoodTracks(mood string, tracks []music.Track) error {
+	if len(tracks) == 0 {
+		return fmt.Errorf("could not find any playable %s songs; try again shortly", mood)
+	}
 	return nil
 }
 
@@ -246,6 +257,7 @@ func selectMoodTracks(infos []ytdl.Info, known map[string]struct{}, requesterID 
 			URL:           info.WebpageURL,
 			Duration:      info.Duration,
 			Uploader:      info.Uploader,
+			Artist:        info.Artist,
 			Thumbnail:     info.Thumbnail,
 			RequesterID:   requesterID,
 			RequesterName: requesterName,

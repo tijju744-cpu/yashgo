@@ -101,6 +101,7 @@ func renderNowPlayingCard(track music.Track, cover image.Image, related ...relat
 
 func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback string) {
 	go func() {
+		startedAt := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 
@@ -118,6 +119,7 @@ func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback stri
 			related = b.loadRelatedThumbnails(ctx, p, track)
 		}()
 		wait.Wait()
+		b.log.Info("now-playing artwork ready", "chat", p.ChatID(), "title", track.Title, "duration", time.Since(startedAt), "has_cover", cover != nil, "related_count", len(related))
 		if thumbnailErr != nil {
 			b.log.Warn("could not load song thumbnail", "chat", p.ChatID(), "title", track.Title, "err", thumbnailErr)
 		}
@@ -134,6 +136,7 @@ func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback stri
 			}
 		}
 		if err == nil {
+			b.log.Info("now-playing image sent", "chat", p.ChatID(), "title", track.Title, "duration", time.Since(startedAt))
 			return
 		}
 		b.log.Warn("could not send now-playing image", "chat", p.ChatID(), "title", track.Title, "err", err)
@@ -175,6 +178,7 @@ func (b *Bot) loadRelatedThumbnails(ctx context.Context, p *music.Player, curren
 				Title:     result.Title,
 				URL:       result.WebpageURL,
 				Uploader:  result.Uploader,
+				Artist:    result.Artist,
 				Thumbnail: result.Thumbnail,
 			})
 			if len(candidates) == 4 {

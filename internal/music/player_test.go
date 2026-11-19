@@ -19,7 +19,7 @@ func TestEnqueueSkipsTracksAlreadyPlayingOrQueued(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	added, err := player.Enqueue([]Track{
+	added, startsNow, err := player.EnqueueWithStatus([]Track{
 		{URL: "https://youtu.be/current-song?feature=shared"},
 		{URL: "https://youtube.com/watch?v=queued-song"},
 		{URL: "https://youtu.be/new-song"},
@@ -31,8 +31,29 @@ func TestEnqueueSkipsTracksAlreadyPlayingOrQueued(t *testing.T) {
 	if added != 1 {
 		t.Fatalf("Enqueue added %d tracks, want 1", added)
 	}
+	if startsNow {
+		t.Fatal("tracks should not start immediately while another track is playing")
+	}
 	if got := player.QueueLength(); got != 2 {
 		t.Fatalf("queue length = %d, want 2", got)
+	}
+}
+
+func TestEnqueueWithStatusStartsIdlePlayer(t *testing.T) {
+	player := &Player{
+		queue: NewQueue(10),
+		wake:  make(chan struct{}, 1),
+	}
+
+	added, startsNow, err := player.EnqueueWithStatus([]Track{{URL: "https://youtu.be/requested-song"}})
+	if err != nil {
+		t.Fatalf("EnqueueWithStatus returned an error: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("EnqueueWithStatus added %d tracks, want 1", added)
+	}
+	if !startsNow {
+		t.Fatal("track should start immediately when the player is idle")
 	}
 }
 

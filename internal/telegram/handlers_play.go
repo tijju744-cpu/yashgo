@@ -39,18 +39,12 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 	endPlayRequest := b.beginPlayRequest(c.chatID)
 	defer endPlayRequest()
 
-	b.say(c, "🔎 Searching: "+args)
-
-	// Join the voice chat while the search runs so playback can start at once.
-	type prep struct {
-		p       *music.Player
-		created bool
-		err     error
-	}
-	prepCh := make(chan prep, 1)
-	go func() {
-		p, created, err := b.ensurePlayer(c)
-		prepCh <- prep{p: p, created: created, err: err}
+	loading := b.startLoading(c)
+	fetchStarted := false
+	defer func() {
+		if !fetchStarted {
+			loading.finish()
+		}
 	}()
 
 	resolveCtx, cancel := context.WithTimeout(c.ctx, 90*time.Second)
@@ -70,6 +64,7 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 			URL:           info.WebpageURL,
 			Duration:      info.Duration,
 			Uploader:      info.Uploader,
+			Artist:        info.Artist,
 			Thumbnail:     info.Thumbnail,
 			Live:          info.Live,
 			Video:         video,
@@ -78,27 +73,73 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 		})
 	}
 
-	joined := <-prepCh
-	if joined.err != nil {
-		b.say(c, "❌ "+joined.err.Error())
+	if len(tracks) == 0 {
+		b.say(c, "❌ No playable tracks were found.")
 		return
 	}
-	p, created := joined.p, joined.created
+
+	type playerPrep struct {
+		p       *music.Player
+		created bool
+		err     error
+	}
+	prepareCtx, cancelPrepare := context.WithCancel(c.ctx)
+	defer cancelPrepare()
+	prepareCommand := *c
+	prepareCommand.ctx = prepareCtx
+	prepCh := make(chan playerPrep, 1)
+	go func() {
+		p, created, err := b.ensurePlayer(&prepareCommand)
+		prepCh <- playerPrep{p: p, created: created, err: err}
+	}()
+
+	prefetchCtx, cancelPrefetch := context.WithTimeout(context.Background(), 45*time.Second)
+	go func() {
+		defer cancelPrefetch()
+		startedAt := time.Now()
+		if _, err := b.yt.StreamURL(prefetchCtx, tracks[0].URL); err != nil {
+			b.log.Warn("could not prefetch audio stream", "chat", c.chatID, "title", tracks[0].Title, "duration", time.Since(startedAt), "err", err)
+		} else {
+			b.log.Info("audio stream URL ready", "chat", c.chatID, "title", tracks[0].Title, "duration", time.Since(startedAt))
+		}
+		loading.finish()
+	}()
+	fetchStarted = true
+
+	prepared := <-prepCh
+	if prepared.err != nil {
+		cancelPrefetch()
+		loading.finish()
+		b.say(c, "❌ "+prepared.err.Error())
+		return
+	}
+	p, created := prepared.p, prepared.created
 	if mode, ok := music.ParseLoopMode(b.store.Get(c.chatID).Loop); ok {
 		p.SetLoop(mode)
 	}
 
-	added, err := p.Enqueue(tracks)
+	added, startsNow, err := p.EnqueueWithStatus(tracks)
 	if err != nil {
+		cancelPrefetch()
+		loading.finish()
 		b.say(c, fmt.Sprintf("⚠️ Queue is full (%d tracks). %d tracks added.", b.cfg.MaxQueueSize, added))
 		return
 	}
 	if added == 0 && len(tracks) > 0 {
+		cancelPrefetch()
+		loading.finish()
 		b.say(c, "ℹ️ This song is already playing or queued.")
 		return
 	}
 	if created {
 		b.audit(c.chatID, "🔊 Assistant joined the voice chat")
+	}
+
+	if startsNow {
+		if queued := added - 1; queued > 0 {
+			b.say(c, fmt.Sprintf("➕ %d more tracks queued.", queued))
+		}
+		return
 	}
 
 	switch {
@@ -146,6 +187,7 @@ func (b *Bot) cmdLofi(c *cmdCtx, args string) {
 		URL:           info.WebpageURL,
 		Duration:      info.Duration,
 		Uploader:      info.Uploader,
+		Artist:        info.Artist,
 		Thumbnail:     info.Thumbnail,
 		Live:          info.Live,
 		RequesterID:   c.userID,
@@ -198,6 +240,9 @@ func (b *Bot) cmdPlayForceMode(c *cmdCtx, args string, video bool) {
 			command = "vplayforce"
 		}
 		b.say(c, "❓ Usage: "+b.cfg.Prefix+command+" <song name or link>")
+		return
+	}
+	if !b.adminPlayAllowed(c) {
 		return
 	}
 	if p := b.manager.Get(c.chatID); p != nil && !p.Closed() {

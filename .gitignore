@@ -20,8 +20,8 @@ Documents/
 # build output
 /bin/
 /dist/
-musicbot
-musicbot.exe
+/musicbot
+/musicbot.exe
 
 # editor / OS
 .idea/

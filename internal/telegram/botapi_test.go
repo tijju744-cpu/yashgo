@@ -10,18 +10,166 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/gotd/td/tg"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestSendTextWithIDReturnsMessageID(t *testing.T) {
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/bottest-token/sendMessage" {
+			t.Errorf("request path = %q, want sendMessage", req.URL.Path)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":123}}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	id, err := sender.sendTextWithID(context.Background(), -100123, "Loading", 0, "", nil)
+	if err != nil {
+		t.Fatalf("sendTextWithID returned an error: %v", err)
+	}
+	if id != 123 {
+		t.Fatalf("message id = %d, want 123", id)
+	}
+}
+
+func TestSendRichMessageUsesRichMessagePayload(t *testing.T) {
+	markup := map[string]any{"inline_keyboard": [][]map[string]any{{{"text": "Help", "callback_data": "help"}}}}
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/bottest-token/sendRichMessage" {
+			t.Errorf("request path = %q, want sendRichMessage", req.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if payload["chat_id"] != float64(-100123) {
+			t.Errorf("chat_id = %v, want -100123", payload["chat_id"])
+		}
+		richMessage, ok := payload["rich_message"].(map[string]any)
+		if !ok || richMessage["html"] != "<h1>Welcome</h1>" {
+			t.Errorf("rich_message = %#v", payload["rich_message"])
+		}
+		if _, ok := payload["reply_markup"]; !ok {
+			t.Error("sendRichMessage payload has no reply markup")
+		}
+		if _, ok := payload["parse_mode"]; ok {
+			t.Error("sendRichMessage should not use parse_mode")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	if err := sender.sendRichMessage(
+		context.Background(),
+		-100123,
+		map[string]any{"html": "<h1>Welcome</h1>"},
+		markup,
+	); err != nil {
+		t.Fatalf("sendRichMessage returned an error: %v", err)
+	}
+}
+
+func TestEditRichMessageUsesRichMessagePayload(t *testing.T) {
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/bottest-token/editMessageText" {
+			t.Errorf("request path = %q, want editMessageText", req.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if payload["chat_id"] != float64(-100123) || payload["message_id"] != float64(42) {
+			t.Errorf("edit identifiers = chat %v, message %v", payload["chat_id"], payload["message_id"])
+		}
+		richMessage, ok := payload["rich_message"].(map[string]any)
+		if !ok || richMessage["html"] != "<h1>Welcome</h1>" {
+			t.Errorf("rich_message = %#v", payload["rich_message"])
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	if err := sender.editRichMessage(
+		context.Background(),
+		-100123,
+		42,
+		map[string]any{"html": "<h1>Welcome</h1>"},
+		nil,
+	); err != nil {
+		t.Fatalf("editRichMessage returned an error: %v", err)
+	}
+}
+
+func TestLoadingMessageDeletesThroughBotAPI(t *testing.T) {
+	var calls []string
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls = append(calls, req.URL.Path)
+		switch req.URL.Path {
+		case "/bottest-token/sendMessage":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":123}}`)),
+				Header:     make(http.Header),
+			}, nil
+		case "/bottest-token/deleteMessage":
+			var payload map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+				t.Errorf("decode delete request: %v", err)
+			}
+			if payload["message_id"] != float64(123) {
+				t.Errorf("deleted message id = %v, want 123", payload["message_id"])
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`)),
+				Header:     make(http.Header),
+			}, nil
+		default:
+			t.Errorf("unexpected Bot API method %q", req.URL.Path)
+			return nil, errors.New("unexpected Bot API method")
+		}
+	})}
+
+	bot := &Bot{apiSender: sender, log: slog.Default()}
+	loading := bot.startLoading(&cmdCtx{
+		ctx:  context.Background(),
+		peer: &tg.InputPeerChat{ChatID: 456},
+	})
+	if loading == nil {
+		t.Fatal("startLoading returned nil")
+	}
+	loading.finish()
+
+	if len(calls) != 2 || calls[0] != "/bottest-token/sendMessage" || calls[1] != "/bottest-token/deleteMessage" {
+		t.Fatalf("Bot API calls = %#v, want sendMessage then deleteMessage", calls)
+	}
 }
 
 func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
@@ -87,6 +235,44 @@ func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
 	err := sender.sendPhoto(context.Background(), -100123, photoBytes, "Now playing", markup)
 	if err != nil {
 		t.Fatalf("sendPhoto returned an error: %v", err)
+	}
+}
+
+func TestSendPhotoURLPassesPhotoCaptionAndMarkup(t *testing.T) {
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/bottest-token/sendPhoto" {
+			t.Errorf("request path = %q, want sendPhoto", req.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if payload["chat_id"] != float64(-100123) ||
+			payload["photo"] != "https://files.catbox.moe/mwestf.jpg" ||
+			payload["caption"] != "Welcome" ||
+			payload["parse_mode"] != "HTML" {
+			t.Errorf("sendPhoto payload = %#v", payload)
+		}
+		if _, ok := payload["reply_markup"]; !ok {
+			t.Error("sendPhoto payload has no reply markup")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	if err := sender.sendPhotoURL(
+		context.Background(),
+		-100123,
+		"https://files.catbox.moe/mwestf.jpg",
+		"Welcome",
+		"HTML",
+		map[string]any{"inline_keyboard": [][]map[string]any{{{"text": "Help", "callback_data": "help"}}}},
+	); err != nil {
+		t.Fatalf("sendPhotoURL returned an error: %v", err)
 	}
 }
 

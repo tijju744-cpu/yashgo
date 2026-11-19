@@ -33,6 +33,7 @@ type Info struct {
 	WebpageURL string
 	Duration   time.Duration
 	Uploader   string
+	Artist     string
 	Thumbnail  string
 	Live       bool
 }
@@ -63,7 +64,7 @@ type Client struct {
 
 	mu       sync.Mutex
 	cache    map[string]cachedStream
-	pending  map[string]struct{}
+	pending  map[string]chan struct{}
 	searches map[string]cachedSearch
 }
 
@@ -84,7 +85,7 @@ func New(path string, searchLimit int, log *slog.Logger) *Client {
 		timeout:     60 * time.Second,
 		log:         log,
 		cache:       map[string]cachedStream{},
-		pending:     map[string]struct{}{},
+		pending:     map[string]chan struct{}{},
 		searches:    map[string]cachedSearch{},
 	}
 }
@@ -211,15 +212,26 @@ func (c *Client) resolveURL(ctx context.Context, target string) ([]Info, error) 
 // StreamURL returns a direct, temporary audio url ffmpeg can read. Resolved
 // urls are cached so replays and prefetched tracks start without waiting.
 func (c *Client) StreamURL(ctx context.Context, webpageURL string) (string, error) {
-	if url, ok := c.cachedURL(webpageURL); ok {
-		return url, nil
+	for {
+		if url, ok := c.cachedURL(webpageURL); ok {
+			return url, nil
+		}
+		done, owner := c.beginPending(webpageURL)
+		if !owner {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-done:
+				continue
+			}
+		}
+		url, err := c.resolveStreamURL(ctx, webpageURL)
+		if err == nil {
+			c.storeURL(webpageURL, url)
+		}
+		c.finishPending(webpageURL, done)
+		return url, err
 	}
-	url, err := c.resolveStreamURL(ctx, webpageURL)
-	if err != nil {
-		return "", err
-	}
-	c.storeURL(webpageURL, url)
-	return url, nil
 }
 
 // VideoStreamURL returns a direct video url for a Telegram call presentation.
@@ -241,10 +253,11 @@ func (c *Client) Prefetch(ctx context.Context, webpageURL string) {
 	if _, ok := c.cachedURL(webpageURL); ok {
 		return
 	}
-	if !c.markPending(webpageURL) {
+	done, owner := c.beginPending(webpageURL)
+	if !owner {
 		return
 	}
-	defer c.clearPending(webpageURL)
+	defer c.finishPending(webpageURL, done)
 
 	prefetchCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -278,19 +291,23 @@ func (c *Client) storeURL(webpageURL, url string) {
 	c.mu.Unlock()
 }
 
-func (c *Client) markPending(webpageURL string) bool {
+func (c *Client) beginPending(webpageURL string) (chan struct{}, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, busy := c.pending[webpageURL]; busy {
-		return false
+	if done, busy := c.pending[webpageURL]; busy {
+		return done, false
 	}
-	c.pending[webpageURL] = struct{}{}
-	return true
+	done := make(chan struct{})
+	c.pending[webpageURL] = done
+	return done, true
 }
 
-func (c *Client) clearPending(webpageURL string) {
+func (c *Client) finishPending(webpageURL string, done chan struct{}) {
 	c.mu.Lock()
-	delete(c.pending, webpageURL)
+	if c.pending[webpageURL] == done {
+		delete(c.pending, webpageURL)
+		close(done)
+	}
 	c.mu.Unlock()
 }
 
@@ -393,6 +410,8 @@ type rawInfo struct {
 	WebpageURL string    `json:"webpage_url"`
 	Uploader   string    `json:"uploader"`
 	Channel    string    `json:"channel"`
+	Artist     string    `json:"artist"`
+	Creator    string    `json:"creator"`
 	Thumbnail  string    `json:"thumbnail"`
 	Duration   float64   `json:"duration"`
 	IsLive     bool      `json:"is_live"`
@@ -404,12 +423,14 @@ func (r rawInfo) toInfo() Info {
 	if uploader == "" {
 		uploader = r.Channel
 	}
+	artist := firstNonEmpty(r.Artist, r.Creator)
 	return Info{
 		ID:         r.ID,
 		Title:      firstNonEmpty(r.Title, "Unknown title"),
 		WebpageURL: r.webpage(),
 		Duration:   time.Duration(r.Duration * float64(time.Second)),
 		Uploader:   uploader,
+		Artist:     artist,
 		Thumbnail:  r.Thumbnail,
 		Live:       r.IsLive,
 	}

@@ -1,0 +1,13 @@
+.git
+.tools
+.env
+.env.*
+data
+logs
+bin
+dist
+/musicbot
+/musicbot.exe
+*.log
+session*.json
+bot-session.json

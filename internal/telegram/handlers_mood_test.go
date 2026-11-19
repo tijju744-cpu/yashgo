@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gomusicbot/internal/config"
+	"gomusicbot/internal/music"
 	"gomusicbot/internal/ytdl"
 )
 
@@ -43,6 +44,16 @@ func TestSelectMoodTracksBuildsThirtyFiveMinutePlaylist(t *testing.T) {
 	}
 }
 
+func TestMoodPlaylistCanQueueLessThanThirtyMinutes(t *testing.T) {
+	tracks := []music.Track{{Title: "Song", Duration: 12 * time.Minute}}
+	if err := validateMoodTracks("study", tracks); err != nil {
+		t.Fatalf("short available playlist should be queueable: %v", err)
+	}
+	if err := validateMoodTracks("study", nil); err == nil {
+		t.Fatal("empty playlist should still report that no playable songs were found")
+	}
+}
+
 func TestMoodMarkupHasMoodButtonsAndSupportLink(t *testing.T) {
 	bot := &Bot{cfg: &config.Config{SupportURL: "https://t.me/supportgroup"}}
 	rows, ok := bot.moodMarkupJSON()["inline_keyboard"].([][]map[string]any)
@@ -66,5 +77,120 @@ func TestMoodMarkupHasMoodButtonsAndSupportLink(t *testing.T) {
 	}
 	if !supportFound {
 		t.Fatal("mood keyboard does not contain the configured support link")
+	}
+}
+
+func TestAutoplayHistoryAvoidsRecentRepeatsAndStaysBounded(t *testing.T) {
+	bot := &Bot{}
+	const chatID = int64(42)
+
+	for i := 0; i < autoplayHistoryLimit+1; i++ {
+		videoID := fmt.Sprintf("%011d", i)
+		bot.rememberPlayedTrack(chatID, music.Track{
+			Title: videoID,
+			URL:   "https://www.youtube.com/watch?v=" + videoID,
+		})
+	}
+
+	if bot.recentlyPlayedTrack(chatID, "https://youtu.be/00000000000", "00000000000") {
+		t.Fatal("track outside the recent history window should no longer be excluded")
+	}
+	if !bot.recentlyPlayedTrack(chatID, "https://youtu.be/00000000050", "00000000050") {
+		t.Fatal("most recently played track should be excluded from autoplay")
+	}
+	if got := len(bot.recentTracks[chatID]); got != autoplayHistoryLimit {
+		t.Fatalf("recent history length = %d, want %d", got, autoplayHistoryLimit)
+	}
+}
+
+func TestAutoplayHistoryRecognizesAlternateVideoForSameSong(t *testing.T) {
+	bot := &Bot{}
+	const chatID = int64(42)
+	bot.rememberPlayedTrack(chatID, music.Track{
+		Title: "Dil Mein Ho Tum (Official Music Video) | WHY CHEAT INDIA",
+		URL:   "https://www.youtube.com/watch?v=first-video",
+	})
+
+	if !bot.recentlyPlayedTrack(chatID, "https://youtu.be/second-video", "Lyrical: Dil Mein Ho Tum | Emraan Hashmi") {
+		t.Fatal("same song with a different video URL should be excluded from autoplay")
+	}
+	bot.rememberPlayedTrack(chatID, music.Track{
+		Title: "Lyrical: Jiya Song with Lyrics | Gunday | Ranveer Singh",
+		URL:   "https://www.youtube.com/watch?v=jiya-first",
+	})
+	if !bot.recentlyPlayedTrack(chatID, "https://youtu.be/jiya-second", "Jiya Full Lyrical Song | Gunday | Arijit Singh") {
+		t.Fatal("Jiya title variants from the same movie should be excluded from autoplay")
+	}
+	bot.rememberPlayedTrack(chatID, music.Track{
+		Title: "Tera Hone Laga Hoon (Full Video)",
+		URL:   "https://www.youtube.com/watch?v=another-video",
+	})
+	if !bot.recentlyPlayedTrack(chatID, "https://youtu.be/third-video", "Tera Hone Laga Hoon Atif Aslam") {
+		t.Fatal("same song with extra title metadata should be excluded from autoplay")
+	}
+	bot.rememberPlayedTrack(chatID, music.Track{
+		Title: "Kahani Suno Dil Se | Kaifi Khalil",
+		URL:   "https://www.youtube.com/watch?v=kahani-first",
+	})
+	if !bot.recentlyPlayedTrack(chatID, "https://youtu.be/kahani-second", "Kaifi Khalil - Kahani Suno Dil Se (Official Video)") {
+		t.Fatal("same song phrase should match when title and artist metadata order changes")
+	}
+	if bot.recentlyPlayedTrack(chatID, "https://youtu.be/other-video", "Aankhon Mein Teri") {
+		t.Fatal("a different song should remain eligible for autoplay")
+	}
+}
+
+func TestAutoplayAvoidsRecentlyPlayedArtistThenAllowsAfterCooldown(t *testing.T) {
+	bot := &Bot{}
+	const chatID = int64(42)
+	if got := autoplayArtistKey("Arijit Singh - Topic", ""); got != "arijit singh" {
+		t.Fatalf("normalized artist key = %q, want %q", got, "arijit singh")
+	}
+	bot.rememberPlayedTrack(chatID, music.Track{
+		Title:    "First track",
+		URL:      "https://www.youtube.com/watch?v=first-artist",
+		Uploader: "Sony Music India",
+		Artist:   "Arijit Singh",
+	})
+
+	if !bot.recentlyPlayedArtist(chatID, autoplayArtistKey("Arijit Singh", "Another Channel")) {
+		t.Fatal("recent artist should be avoided even when the channel differs")
+	}
+	if bot.recentlyPlayedArtist(chatID, autoplayArtistKey("Shreya Ghoshal", "Another Channel")) {
+		t.Fatal("a different artist should remain eligible")
+	}
+
+	for i := 0; i < autoplayArtistLookback; i++ {
+		bot.rememberPlayedTrack(chatID, music.Track{
+			Title:    fmt.Sprintf("Other track %d", i),
+			URL:      fmt.Sprintf("https://www.youtube.com/watch?v=other-%d", i),
+			Artist:   fmt.Sprintf("Other artist %d", i),
+			Uploader: fmt.Sprintf("Channel %d", i),
+		})
+	}
+	if bot.recentlyPlayedArtist(chatID, autoplayArtistKey("Arijit Singh", "")) {
+		t.Fatal("artist outside the cooldown window should be eligible again")
+	}
+}
+
+func TestAutoplayQueryTitleDropsHindiVideoMetadata(t *testing.T) {
+	got := autoplayTitleKey("खोया है - फुल वीडियो | बाहुबली - द बिग्निंग | प्रभास और तमन्ना भाटिया")
+	if got != "खोया है" {
+		t.Fatalf("autoplay title key = %q, want %q", got, "खोया है")
+	}
+}
+
+func TestAutoplaySkipsDJRemixAndCompilationResults(t *testing.T) {
+	for _, title := range []string{
+		"Galat Baat Hai #Dj Remix Song || Dj Gana || Trending Dj",
+		"90s Hindi Songs Nonstop Jukebox",
+		"BTS Reaction To Bollywood Songs || Toota Jo Kabhi Tara",
+	} {
+		if !isAutoplayNoiseResult(title) {
+			t.Errorf("title %q should be rejected as a non-song autoplay result", title)
+		}
+	}
+	if isAutoplayNoiseResult("Khoya Hai Full Video Song | Baahubali") {
+		t.Fatal("a normal song should not be rejected")
 	}
 }

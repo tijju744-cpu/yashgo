@@ -52,8 +52,8 @@ type Config struct {
 	// OwnerURL / SupportURL are the links behind the /start buttons.
 	OwnerURL   string
 	SupportURL string
-	// StartVideo is the video attached to the /start card (URL Telegram fetches).
-	StartVideo string
+	// StartImages are candidate photos for the /start card.
+	StartImages []string
 	// JoinChat is an optional chat id the assistant joins on startup, so the
 	// bot can enter the voice chat without a /join command.
 	JoinChat      int64
@@ -92,18 +92,21 @@ func Load() (*Config, error) {
 		LogChat:          strings.TrimSpace(os.Getenv("LOG_CHAT")),
 		LofiURL:          envString("LOFI_URL", "https://www.youtube.com/@LofiGirl/live"),
 		OwnerURL:         strings.TrimSpace(os.Getenv("OWNER_URL")),
-		StartVideo:       envString("START_VIDEO", "https://files.catbox.moe/etnbbi.mp4"),
-		SupportURL:       strings.TrimSpace(os.Getenv("SUPPORT_URL")),
-		JoinChat:         envInt64("JOIN_CHAT", 0),
-		DataFile:         envString("DATA_FILE", "data/chats.json"),
-		DefaultVolume:    envInt("DEFAULT_VOLUME", defaultVolume),
-		MaxQueueSize:     envInt("MAX_QUEUE_SIZE", defaultMaxQueue),
-		SearchResults:    envInt("SEARCH_RESULTS", defaultSearchCount),
-		IdleTimeout:      envDuration("IDLE_TIMEOUT", 5*time.Minute),
-		FFmpegPath:       envString("FFMPEG_PATH", "ffmpeg"),
-		YTDLPPath:        envString("YTDLP_PATH", "yt-dlp"),
-		LogLevel:         envString("LOG_LEVEL", "info"),
-		LogFile:          envString("LOG_FILE", "logs/bot.log"),
+		StartImages: envStringList("START_IMAGES", []string{
+			"https://files.catbox.moe/mwestf.jpg",
+			"https://files.catbox.moe/otm7gm.jpg",
+		}),
+		SupportURL:    strings.TrimSpace(os.Getenv("SUPPORT_URL")),
+		JoinChat:      envInt64("JOIN_CHAT", 0),
+		DataFile:      envString("DATA_FILE", "data/chats.json"),
+		DefaultVolume: envInt("DEFAULT_VOLUME", defaultVolume),
+		MaxQueueSize:  envInt("MAX_QUEUE_SIZE", defaultMaxQueue),
+		SearchResults: envInt("SEARCH_RESULTS", defaultSearchCount),
+		IdleTimeout:   envDuration("IDLE_TIMEOUT", 5*time.Minute),
+		FFmpegPath:    envString("FFMPEG_PATH", "ffmpeg"),
+		YTDLPPath:     envString("YTDLP_PATH", "yt-dlp"),
+		LogLevel:      envString("LOG_LEVEL", "info"),
+		LogFile:       envString("LOG_FILE", "logs/bot.log"),
 	}
 
 	if cfg.AppID == 0 || cfg.AppHash == "" {
@@ -185,6 +188,23 @@ func envString(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envStringList(key string, fallback []string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return append([]string(nil), fallback...)
+	}
+	var values []string
+	for _, value := range strings.Split(raw, ",") {
+		if value = strings.TrimSpace(value); value != "" {
+			values = append(values, value)
+		}
+	}
+	if len(values) == 0 {
+		return append([]string(nil), fallback...)
+	}
+	return values
 }
 
 func envInt(key string, fallback int) int {
