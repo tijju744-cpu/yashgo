@@ -197,6 +197,44 @@ func (c *Client) Resolve(ctx context.Context, target string, limit int) ([]Info,
 	return c.Search(ctx, target, limit)
 }
 
+// Recommendations uses YouTube's native radio/mix playlist for a fast,
+// no-extra-search autoplay seed. It is a metadata-only operation.
+func (c *Client) Recommendations(ctx context.Context, webpageURL string, limit int) ([]Info, error) {
+	webpageURL = strings.TrimSpace(webpageURL)
+	if limit <= 0 {
+		limit = 25
+	}
+	id := ""
+	if parsed, err := url.Parse(webpageURL); err == nil {
+		if parsed.Hostname() == "youtu.be" {
+			id = strings.Trim(parsed.Path, "/")
+		} else if strings.Contains(strings.ToLower(parsed.Hostname()), "youtube.com") {
+			id = parsed.Query().Get("v")
+			if id == "" {
+				parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+				if len(parts) == 2 && (parts[0] == "shorts" || parts[0] == "embed" || parts[0] == "live") {
+					id = parts[1]
+				}
+			}
+		}
+	}
+	if id == "" && len(webpageURL) == 11 {
+		id = webpageURL
+	}
+	if id == "" {
+		return nil, errors.New("yt-dlp: recommendations require a YouTube track")
+	}
+	mixURL := "https://www.youtube.com/watch?v=" + id + "&list=RD" + id
+	infos, err := c.resolveURL(ctx, mixURL)
+	if err != nil {
+		return nil, err
+	}
+	if len(infos) > limit {
+		infos = infos[:limit]
+	}
+	return infos, nil
+}
+
 // ResolveAndStream resolves a single track and its direct audio URL together,
 // avoiding a separate metadata lookup followed by a stream URL lookup.
 func (c *Client) ResolveAndStream(ctx context.Context, target string) ([]Info, error) {
@@ -361,6 +399,62 @@ func (c *Client) StreamURL(ctx context.Context, webpageURL string) (string, erro
 		c.finishPending(webpageURL, done)
 		return url, err
 	}
+}
+
+// InvalidateStreamURL removes a resolved direct URL so the next playback
+// attempt resolves a fresh signed stream.
+func (c *Client) InvalidateStreamURL(webpageURL string) {
+	c.mu.Lock()
+	delete(c.cache, strings.TrimSpace(webpageURL))
+	c.mu.Unlock()
+}
+
+// Download writes a complete finite-duration audio file to outputPath. The
+// caller owns the destination and should use a temporary file plus atomic
+// rename so incomplete downloads never become cache entries.
+func (c *Client) Download(ctx context.Context, webpageURL, outputPath string) error {
+	webpageURL = strings.TrimSpace(webpageURL)
+	outputPath = strings.TrimSpace(outputPath)
+	if webpageURL == "" {
+		return errors.New("yt-dlp: empty download url")
+	}
+	if outputPath == "" {
+		return errors.New("yt-dlp: empty download path")
+	}
+
+	args := []string{
+		"--no-warnings", "--ignore-config", "--no-progress",
+		"--socket-timeout", "15", "--retries", "2",
+		"--no-playlist", "--no-part",
+		"-f", "bestaudio[ext=m4a]/bestaudio/best",
+		"--continue", "-o", outputPath,
+		"--print", "after_move:filepath",
+		"--", webpageURL,
+	}
+	out, err := c.run(ctx, c.withCookies(args...)...)
+	if err != nil {
+		return err
+	}
+	reportedPath := strings.TrimSpace(string(out))
+	if reportedPath != "" {
+		reportedPath = strings.TrimSpace(strings.Split(reportedPath, "\n")[len(strings.Split(reportedPath, "\n"))-1])
+		if reportedPath != "" && reportedPath != outputPath {
+			reportedInfo, statErr := os.Stat(reportedPath)
+			if statErr == nil && !reportedInfo.IsDir() {
+				if err := os.Rename(reportedPath, outputPath); err != nil {
+					return fmt.Errorf("yt-dlp: finalize downloaded file: %w", err)
+				}
+			}
+		}
+	}
+	info, err := os.Stat(outputPath)
+	if err != nil {
+		return fmt.Errorf("yt-dlp: downloaded file missing: %w", err)
+	}
+	if info.Size() < 1024 {
+		return errors.New("yt-dlp: downloaded audio file is incomplete")
+	}
+	return nil
 }
 
 // VideoStreamURL returns a direct video url for a Telegram call presentation.

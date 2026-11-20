@@ -88,7 +88,15 @@ func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	infos, err := b.yt.Search(ctx, query, 25)
+	var infos []ytdl.Info
+	var err error
+	if strings.Contains(strings.ToLower(previous.URL), "youtube") ||
+		strings.Contains(strings.ToLower(previous.URL), "youtu.be") {
+		infos, err = b.yt.Recommendations(ctx, previous.URL, 25)
+	}
+	if err != nil || len(infos) == 0 {
+		infos, err = b.yt.Search(ctx, query, 25)
+	}
 	if err != nil {
 		b.log.Warn("related autoplay search failed", "chat", p.ChatID(), "title", previous.Title, "err", err)
 		return false

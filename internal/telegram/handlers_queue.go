@@ -8,12 +8,31 @@
 package telegram
 
 import (
+	"context"
 	"fmt"
 	"gomusicbot/internal/music"
 	"strconv"
 	"strings"
 	"time"
 )
+
+func (b *Bot) sendQueueCard(c *cmdCtx, text string) {
+	markup := map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{
+				{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": "queue:play"},
+				{"text": "✖️ ᴄᴏsᴇ", "callback_data": "close"},
+			},
+		},
+	}
+	if b.apiSender != nil {
+		chatID := chatIDOfInputPeer(c.peer)
+		if err := b.apiSender.sendText(context.WithoutCancel(c.ctx), chatID, text, c.replyTo, "", markup); err == nil {
+			return
+		}
+	}
+	b.say(c, text)
+}
 
 func (b *Bot) cmdQueue(c *cmdCtx, args string) {
 	if !b.requireAdmin(c) {
@@ -55,9 +74,18 @@ func (b *Bot) cmdQueue(c *cmdCtx, args string) {
 		total += item.Duration
 	}
 
-	lines := []string{fmt.Sprintf("📜 Queue — %d tracks (total %s)", len(items), music.FormatDuration(total))}
+	lines := []string{"🎵 𝗤𝗨𝗘𝗨𝗘 𝗙𝗢𝗥 𝗧𝗛𝗜𝗦 𝗖𝗛𝗔𝗧"}
+	lines = append(lines, fmt.Sprintf("📜 Total: %d tracks  •  ⏱ %s", len(items), music.FormatDuration(total)))
 	if current, ok := p.Current(); ok {
-		lines = append(lines, "▶️ Now: "+current.Title)
+		pos := p.Position()
+		state := "▶️"
+		if p.Paused() {
+			state = "⏸"
+		}
+		lines = append(lines, "", state+" 𝗡𝗼𝗪 𝗣𝗹𝗮𝘆𝗶𝗻𝗴")
+		lines = append(lines, "• "+truncateText(oneLine(current.Title), 90))
+		lines = append(lines, fmt.Sprintf("• %s / %s", music.FormatDuration(pos), trackDuration(current)))
+		lines = append(lines, progressBar(pos, current.Duration))
 	}
 	lines = append(lines, "")
 	for i := start; i < end; i++ {
@@ -67,7 +95,7 @@ func (b *Bot) cmdQueue(c *cmdCtx, args string) {
 	if pages > 1 {
 		lines = append(lines, "", fmt.Sprintf("Page %d/%d — next: %squeue %d", page, pages, b.cfg.Prefix, page+1))
 	}
-	b.say(c, strings.Join(lines, "\n"))
+	b.sendQueueCard(c, strings.Join(lines, "\n"))
 }
 
 func (b *Bot) cmdRemove(c *cmdCtx, args string) {

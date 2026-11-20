@@ -41,12 +41,6 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 	defer endPlayRequest()
 
 	loading := b.startLoading(c)
-	fetchStarted := false
-	defer func() {
-		if !fetchStarted {
-			loading.finish()
-		}
-	}()
 
 	resolveCtx, cancel := context.WithTimeout(c.ctx, 90*time.Second)
 	defer cancel()
@@ -80,6 +74,7 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 		if prepared.err == nil && prepared.created {
 			prepared.p.Close("play request failed")
 		}
+		loading.finish()
 		b.say(c, "❌ Could not resolve: "+err.Error())
 		return
 	}
@@ -101,30 +96,18 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 	}
 
 	if len(tracks) == 0 {
+		loading.finish()
 		b.say(c, "❌ No playable tracks were found.")
 		return
 	}
 
-	prefetchCtx, cancelPrefetch := context.WithTimeout(context.Background(), 45*time.Second)
-	go func() {
-		defer cancelPrefetch()
-		startedAt := time.Now()
-		if _, err := b.yt.StreamURL(prefetchCtx, tracks[0].URL); err != nil {
-			b.log.Warn("could not prefetch audio stream", "chat", c.chatID, "title", tracks[0].Title, "duration", time.Since(startedAt), "err", err)
-		} else {
-			b.log.Info("audio stream URL ready", "chat", c.chatID, "title", tracks[0].Title, "duration", time.Since(startedAt))
-		}
-		loading.finish()
-	}()
-	fetchStarted = true
-
 	prepared := <-prepCh
 	if prepared.err != nil {
-		cancelPrefetch()
 		loading.finish()
 		b.say(c, "❌ "+prepared.err.Error())
 		return
 	}
+	loading.finish()
 	p, created := prepared.p, prepared.created
 	if mode, ok := music.ParseLoopMode(b.store.Get(c.chatID).Loop); ok {
 		p.SetLoop(mode)
@@ -132,14 +115,10 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 
 	added, startsNow, err := p.EnqueueWithStatus(tracks)
 	if err != nil {
-		cancelPrefetch()
-		loading.finish()
 		b.say(c, fmt.Sprintf("⚠️ Queue is full (%d tracks). %d tracks added.", b.cfg.MaxQueueSize, added))
 		return
 	}
 	if added == 0 && len(tracks) > 0 {
-		cancelPrefetch()
-		loading.finish()
 		b.say(c, "ℹ️ This song is already playing or queued.")
 		return
 	}
@@ -157,10 +136,69 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 	switch {
 	case added == 1:
 		t := tracks[0]
-		b.say(c, fmt.Sprintf("➕ Added to queue: %s [%s]", t.Title, trackDuration(t)))
+		position := 0
+		for i, queued := range p.QueueSnapshot() {
+			if queued.URL == t.URL {
+				position = i
+				break
+			}
+		}
+		b.sendQueuedTrackCard(c, t, position)
 	case added > 1:
-		b.say(c, fmt.Sprintf("➕ %d tracks added to the queue (playlist).", added))
+		b.sendQueuedPlaylistCard(c, added, tracks, p)
 	}
+}
+
+func (b *Bot) sendQueuedTrackCard(c *cmdCtx, track music.Track, position int) {
+	text := strings.Join([]string{
+		"🎵 𝗔𝗗𝗗𝗘𝗗 𝗧𝗢 𝗤𝗨𝗘𝗨𝗘",
+		"",
+		"• " + truncateText(oneLine(track.Title), 90),
+		"• " + trackDuration(track),
+	}, "\n")
+	markup := map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{
+				{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": fmt.Sprintf("queue:play:%d", position)},
+				{"text": "✖️ ᴄ𝗅𝗈𝗌𝗲", "callback_data": "close"},
+			},
+		},
+	}
+	if b.apiSender != nil {
+		chatID := chatIDOfInputPeer(c.peer)
+		if err := b.apiSender.sendText(c.ctx, chatID, text, c.replyTo, "", markup); err == nil {
+			return
+		}
+	}
+	b.say(c, text)
+}
+
+func (b *Bot) sendQueuedPlaylistCard(c *cmdCtx, added int, tracks []music.Track, p *music.Player) {
+	first := tracks[0]
+	position := 0
+	for i, queued := range p.QueueSnapshot() {
+		if queued.URL == first.URL {
+			position = i
+			break
+		}
+	}
+	text := fmt.Sprintf("🎵 𝗔𝗗𝗗𝗘𝗗 𝗧𝗢 𝗤𝗨𝗘𝗨𝗘\n\n• %d tracks from this playlist\n• Next: %s",
+		added, truncateText(oneLine(first.Title), 90))
+	markup := map[string]any{
+		"inline_keyboard": [][]map[string]any{
+			{
+				{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": fmt.Sprintf("queue:play:%d", position)},
+				{"text": "✖️ ᴄ𝗅𝗈𝗌𝗲", "callback_data": "close"},
+			},
+		},
+	}
+	if b.apiSender != nil {
+		chatID := chatIDOfInputPeer(c.peer)
+		if err := b.apiSender.sendText(c.ctx, chatID, text, c.replyTo, "", markup); err == nil {
+			return
+		}
+	}
+	b.say(c, text)
 }
 
 // cmdLofi starts a lofi radio stream (24/7 live) or a "lofi <mood>" search.

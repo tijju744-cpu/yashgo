@@ -13,6 +13,7 @@ import (
 	"fmt"
 	stdhtml "html"
 	"math/rand"
+	"strconv"
 	"strings"
 
 	"github.com/gotd/td/telegram/message"
@@ -22,16 +23,16 @@ import (
 
 // startTemplate is the /start card. {user} and {image} are replaced at send time.
 const startTemplate = `
-<h2>Hey {user} 🪶</h2>
+<h2><b>Hey {user} 🪶</b></h2>
 
 <table bordered compact>
-<tr><td align="center">This is <b>Yash Go Music</b>. ♪ [ No Ads ] ♪. A music player bot with some awesome and useful features. Click on the help button for more info.</td></tr>
+<tr><td align="center"><b>This is {bot}. A music player bot with some awesome and useful features. Click on the help button for more info.</b></td></tr>
 </table>
 
 {image}
 
 <table bordered compact>
-<tr><td align="center"><i>Use the buttons below to go inside or back.</i></td></tr>
+<tr><td align="center"><b><i>𝐔𝐬𝐞 𝐭𝐡𝐞 𝐛𝐮𝐭𝐭𝐨𝐧𝐬 𝐛𝐞𝐥𝐨𝐰 𝐭𝐨 𝐠𝐨 𝐢𝐧𝐬𝐢𝐝𝐞 𝐨𝐫 𝐛𝐚𝐜𝐤.</i></b></td></tr>
 </table>`
 
 const startFallbackTemplate = `★ ʜєʏ {user}
@@ -162,6 +163,7 @@ func (b *Bot) startCardTextWithImage(name, image string) string {
 	}
 	return strings.NewReplacer(
 		"{user}", `<i><b>`+stdhtml.EscapeString(displayName(name))+`</b></i>`,
+		"{bot}", stdhtml.EscapeString(b.botDisplayName()),
 		"{image}", imageHTML,
 	).Replace(startTemplate)
 }
@@ -477,6 +479,57 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 		b.handleMoodCallback(ctx, e, q, peer, data, answer)
 		return nil
 	}
+	if strings.HasPrefix(data, "queue:play:") {
+		if !b.spam.allowCallback(q.UserID, data) {
+			answer("Please wait a moment")
+			return nil
+		}
+		if peer == nil {
+			answer("Could not find this chat")
+			return nil
+		}
+		position, err := strconv.Atoi(strings.TrimPrefix(data, "queue:play:"))
+		if err != nil {
+			answer("Could not start this track")
+			return nil
+		}
+		chatID := chatIDOf(q.Peer)
+		player := b.manager.Get(chatID)
+		if player == nil || player.Closed() {
+			answer("Nothing is queued")
+			return nil
+		}
+		c := &cmdCtx{
+			ctx: ctx, peer: peer, userID: q.UserID, chatID: chatID,
+			msg: &tg.Message{PeerID: q.Peer},
+		}
+		if !b.isAdmin(c) {
+			answer("Only chat admins can play queued tracks")
+			return nil
+		}
+		if _, ok := player.Current(); ok {
+			if err := player.Move(position, 0); err != nil {
+				answer("Could not move this track")
+				return nil
+			}
+			if _, err := player.Skip(1); err != nil {
+				answer("Could not play this track")
+			} else {
+				answer("Playing now")
+				b.deleteBotMessage(ctx, peer, q.MsgID)
+			}
+		} else if player.QueueLength() > 0 {
+			if position > 0 {
+				_ = player.Move(position, 0)
+			}
+			player.Wake()
+			answer("Playback started")
+			b.deleteBotMessage(ctx, peer, q.MsgID)
+		} else {
+			answer("Queue is empty")
+		}
+		return nil
+	}
 	switch data {
 	case "help":
 		if !b.spam.allowCallback(q.UserID, data) {
@@ -534,6 +587,33 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 	case "close":
 		answer("Closed")
 		b.deleteBotMessage(ctx, peer, q.MsgID)
+	case "queue:play":
+		if !b.spam.allowCallback(q.UserID, data) {
+			answer("Please wait a moment")
+			return nil
+		}
+		if peer == nil {
+			answer("Could not find this chat")
+			return nil
+		}
+		chatID := chatIDOf(q.Peer)
+		player := b.manager.Get(chatID)
+		if player == nil || player.Closed() {
+			answer("Nothing is queued")
+			return nil
+		}
+		if _, ok := player.Current(); ok {
+			if _, err := player.Skip(1); err != nil {
+				answer("Could not play queue now")
+			} else {
+				answer("Playing next track")
+			}
+		} else if player.QueueLength() > 0 {
+			player.Wake()
+			answer("Playback started")
+		} else {
+			answer("Queue is empty")
+		}
 	case "owner":
 		if !b.isOwnerID(q.UserID) {
 			answer("Owner and sudo users only")

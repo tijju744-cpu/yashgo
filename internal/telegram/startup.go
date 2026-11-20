@@ -48,6 +48,13 @@ func New(cfg *config.Config, log *slog.Logger) (*Bot, error) {
 	if err := yt.SetCookiesFile(cfg.YTDLPCookiesFile); err != nil {
 		return nil, err
 	}
+	cache, err := music.NewDownloadCache(music.DefaultCacheDir, music.DefaultMaxCacheBytes, music.DefaultCacheTTL, yt)
+	if err != nil {
+		return nil, err
+	}
+	cache.SetLogger(func(msg string, args ...any) {
+		log.Warn(msg, args...)
+	})
 
 	st, err := store.Open(cfg, log.With("module", "store"))
 	if err != nil {
@@ -100,6 +107,8 @@ func New(cfg *config.Config, log *slog.Logger) (*Bot, error) {
 		MaxQueue:    cfg.MaxQueueSize,
 		IdleTimeout: cfg.IdleTimeout,
 		FFmpegPath:  cfg.FFmpegPath,
+		Cache:       cache,
+		Downloader:  yt,
 	}, b)
 	return b, nil
 }

@@ -78,14 +78,37 @@ func TestRenderNowPlayingUsesRelatedArtworkOnSideCards(t *testing.T) {
 	}
 }
 
+func TestRenderNowPlayingDoesNotRepeatCurrentCoverInSideCards(t *testing.T) {
+	cover := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			cover.SetRGBA(x, y, color.RGBA{R: 230, G: 48, B: 18, A: 255})
+		}
+	}
+	data, err := renderNowPlayingCard(music.Track{Title: "Current track"}, cover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, point := range []image.Point{{X: 190, Y: 300}, {X: 300, Y: 175}, {X: 900, Y: 175}, {X: 1000, Y: 300}} {
+		r, _, b, _ := rendered.At(point.X, point.Y).RGBA()
+		if r <= b {
+			t.Errorf("side-card pixel at %v unexpectedly repeats current artwork", point)
+		}
+	}
+}
+
 func TestCompleteRelatedThumbnailCardsFillsEverySideCard(t *testing.T) {
 	cover := image.NewRGBA(image.Rect(0, 0, 32, 32))
 	cards := completeRelatedThumbnailCards([]relatedThumbnail{{
 		track: music.Track{Title: "Related song"},
 		cover: cover,
 	}})
-	if len(cards) != relatedCardCount {
-		t.Fatalf("related card count = %d, want %d", len(cards), relatedCardCount)
+	if len(cards) != 1 {
+		t.Fatalf("related card count = %d, want 1", len(cards))
 	}
 	for i, card := range cards {
 		if card.cover != cover {

@@ -107,6 +107,9 @@ type Options struct {
 	MaxQueue    int
 	IdleTimeout time.Duration
 	FFmpegPath  string
+	CacheDir    string
+	Downloader  AudioDownloader
+	Cache       *DownloadCache
 }
 
 // Player streams the queue of one chat into its group call.
@@ -117,6 +120,7 @@ type Player struct {
 	opts  Options
 	chat  ChatInfo
 	gc    *calls.GroupCall
+	cache *DownloadCache
 
 	mu           sync.Mutex
 	queue        *Queue
@@ -162,6 +166,14 @@ func newPlayer(
 	if opts.Volume <= 0 {
 		opts.Volume = 80
 	}
+	cache := opts.Cache
+	if cache == nil && opts.Downloader != nil {
+		if created, err := NewDownloadCache(opts.CacheDir, DefaultMaxCacheBytes, DefaultCacheTTL, opts.Downloader); err == nil {
+			cache = created
+		} else if log != nil {
+			log.Warn("download cache unavailable", "err", err)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Player{
 		log:     log,
@@ -170,6 +182,7 @@ func newPlayer(
 		opts:    opts,
 		chat:    chat,
 		gc:      gc,
+		cache:   cache,
 		queue:   NewQueue(opts.MaxQueue),
 		volume:  opts.Volume,
 		filter:  FilterOff,
@@ -205,7 +218,9 @@ func (p *Player) EnqueueWithStatus(tracks []Track) (int, bool, error) {
 	p.mu.Unlock()
 	if added > 0 {
 		p.signal()
-		p.prefetchNextQueuedTrack()
+		if !startsNow {
+			p.prefetchNextQueuedTrack()
+		}
 	}
 	return added, startsNow, err
 }
@@ -221,7 +236,6 @@ func (p *Player) EnqueueIfIdle(tracks []Track) (int, error) {
 	p.mu.Unlock()
 	if added > 0 {
 		p.signal()
-		p.prefetchNextQueuedTrack()
 	}
 	return added, err
 }
@@ -260,19 +274,23 @@ func (p *Player) enqueueLocked(tracks []Track) (int, error) {
 }
 
 func (p *Player) prefetchNextQueuedTrack() {
-	prefetcher, ok := p.res.(interface {
-		Prefetch(context.Context, string)
-	})
-	if !ok {
-		return
-	}
 	p.mu.Lock()
 	next, ok := p.queue.Peek()
 	p.mu.Unlock()
 	if !ok {
 		return
 	}
-	go prefetcher.Prefetch(p.ctx, next.URL)
+	if !next.Live {
+		if p.cache != nil {
+			go func(track Track) {
+				_, _ = p.cache.Download(p.ctx, track)
+			}(next)
+		} else if prefetcher, ok := p.res.(interface {
+			Prefetch(context.Context, string)
+		}); ok {
+			go prefetcher.Prefetch(p.ctx, next.URL)
+		}
+	}
 }
 
 func (p *Player) signal() {
@@ -440,9 +458,12 @@ func (p *Player) Skip(count int) (int, error) {
 		return 0, ErrNothingPlaying
 	}
 	removed := 0
+	var removedTracks []Track
 	for i := 0; i < count-1; i++ {
-		if _, err := p.queue.RemoveAt(0); err != nil {
+		if track, err := p.queue.RemoveAt(0); err != nil {
 			break
+		} else {
+			removedTracks = append(removedTracks, track)
 		}
 		removed++
 	}
@@ -453,12 +474,18 @@ func (p *Player) Skip(count int) (int, error) {
 	if cancel != nil {
 		cancel()
 	}
+	if p.cache != nil {
+		for _, track := range removedTracks {
+			p.cache.Cancel(track)
+		}
+	}
 	return removed, nil
 }
 
 // Stop clears the queue and stops playback.
 func (p *Player) Stop() (int, error) {
 	p.mu.Lock()
+	queued := p.queue.Snapshot()
 	cleared := p.queue.Clear()
 	hadTrack := p.current != nil
 	p.current = nil
@@ -468,6 +495,11 @@ func (p *Player) Stop() (int, error) {
 	p.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if p.cache != nil {
+		for _, track := range queued {
+			p.cache.Cancel(track)
+		}
 	}
 	if !hadTrack && cleared == 0 {
 		return 0, ErrNothingPlaying
@@ -505,8 +537,12 @@ func (p *Player) Seek(d time.Duration) error {
 // RemoveAt deletes a queued track (zero based index).
 func (p *Player) RemoveAt(i int) (Track, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.queue.RemoveAt(i)
+	track, err := p.queue.RemoveAt(i)
+	p.mu.Unlock()
+	if err == nil && p.cache != nil {
+		p.cache.Cancel(track)
+	}
+	return track, err
 }
 
 // Move reorders the queue.
@@ -527,8 +563,15 @@ func (p *Player) Shuffle() int {
 // Clear empties the queue and returns how many tracks were dropped.
 func (p *Player) Clear() int {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.queue.Clear()
+	queued := p.queue.Snapshot()
+	cleared := p.queue.Clear()
+	p.mu.Unlock()
+	if p.cache != nil {
+		for _, track := range queued {
+			p.cache.Cancel(track)
+		}
+	}
+	return cleared
 }
 
 // Stay247 reports whether the assistant stays in the voice chat when idle.
@@ -571,12 +614,18 @@ func (p *Player) Close(reason string) {
 		p.gc = nil
 		p.current = nil
 		p.trackReady = false
+		queued := p.queue.Snapshot()
 		p.queue.Clear()
 		cancel := p.trackCancel
 		p.mu.Unlock()
 
 		if cancel != nil {
 			cancel()
+		}
+		if p.cache != nil {
+			for _, track := range queued {
+				p.cache.Cancel(track)
+			}
 		}
 		p.cancel()
 
@@ -748,28 +797,49 @@ func (p *Player) streamTrack(track Track) error {
 		p.trackCancel = nil
 		p.mu.Unlock()
 	}()
+	p.prefetchNextQueuedTrack()
 
-	streamURL, err := p.res.StreamURL(ctx, track.URL)
-	if err != nil {
-		return fmt.Errorf("resolve stream: %w", err)
-	}
-	// Warm up the next few tracks while this one streams, so skips are instant.
-	if pf, ok := p.res.(interface {
-		Prefetch(context.Context, string)
-	}); ok {
-		for i, item := range p.QueueSnapshot() {
-			if i >= 3 {
-				break
-			}
-			go pf.Prefetch(p.ctx, item.URL)
+	sourceURL := ""
+	localPlayback := false
+	if p.cache != nil && !track.Live {
+		if path, ok := p.cache.Acquire(track); ok {
+			sourceURL = path
+			localPlayback = true
+			defer p.cache.Release(track)
+			p.log.Info("adaptive playback selected cached download", "chat", p.chat.ID, "title", track.Title)
 		}
 	}
 
-	stream, err := audio.Start(ctx, p.opts.FFmpegPath, streamURL, audio.Options{
-		Volume:  volume,
-		Offset:  offset,
-		Filters: filters,
-	})
+	var streamURL string
+	var err error
+	if localPlayback {
+		streamURL = sourceURL
+	} else {
+		streamURL, err = p.res.StreamURL(ctx, track.URL)
+		if err != nil {
+			p.log.Warn("direct stream resolution failed", "chat", p.chat.ID, "title", track.Title, "err", err)
+		} else {
+			p.log.Info("adaptive playback selected direct stream", "chat", p.chat.ID, "title", track.Title)
+		}
+	}
+	// Cached next tracks are downloaded by prefetchNextQueuedTrack. Stream URL
+	// prefetch is intentionally omitted here: it would compete with the
+	// cache download and add duplicate yt-dlp work.
+
+	startAudio := func(input string, seek time.Duration) (*audio.Stream, error) {
+		return audio.Start(ctx, p.opts.FFmpegPath, input, audio.Options{
+			Volume:  volume,
+			Offset:  seek,
+			Filters: filters,
+		})
+	}
+
+	var stream *audio.Stream
+	if streamURL != "" {
+		stream, err = startAudio(streamURL, offset)
+	} else {
+		err = fmt.Errorf("resolve stream: %w", err)
+	}
 	if err != nil && offset > 0 && ctx.Err() == nil {
 		// A seek can fail on odd streams; never leave the listener with silence.
 		p.log.Warn("seek failed, restarting track from the beginning", "chat", p.chat.ID, "offset", offset, "err", err)
@@ -778,16 +848,41 @@ func (p *Player) streamTrack(track Track) error {
 		p.baseOffset = 0
 		p.sentFrames = 0
 		p.mu.Unlock()
-		stream, err = audio.Start(ctx, p.opts.FFmpegPath, streamURL, audio.Options{
-			Volume:  volume,
-			Offset:  0,
-			Filters: filters,
-		})
+		if streamURL != "" {
+			stream, err = startAudio(streamURL, 0)
+		}
+	}
+	if err != nil && !localPlayback && !track.Live && p.cache != nil && ctx.Err() == nil {
+		// Direct resolution or FFmpeg startup failed. Refresh once, then use
+		// the complete-download fallback; no user-facing mode switch is needed.
+		if invalidator, ok := p.res.(interface{ InvalidateStreamURL(string) }); ok {
+			invalidator.InvalidateStreamURL(track.URL)
+		}
+		refreshed, refreshErr := p.res.StreamURL(ctx, track.URL)
+		if refreshErr == nil {
+			stream, err = startAudio(refreshed, offset)
+		}
+		if err != nil {
+			p.log.Warn("direct streaming unavailable; switching to download fallback", "chat", p.chat.ID, "title", track.Title)
+			downloaded, downloadErr := p.cache.Download(ctx, track)
+			if downloadErr == nil {
+				stream, err = startAudio(downloaded, offset)
+				if err == nil {
+					p.log.Info("adaptive playback selected download fallback", "chat", p.chat.ID, "title", track.Title)
+				}
+			} else {
+				err = fmt.Errorf("direct streaming and download fallback failed: %w", downloadErr)
+			}
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("start stream: %w", err)
 	}
-	defer stream.Close()
+	defer func() {
+		if stream != nil {
+			stream.Close()
+		}
+	}()
 	if offset > 0 {
 		p.log.Info("stream restarted at offset", "chat", p.chat.ID, "offset", offset.Round(time.Second))
 	}
@@ -799,19 +894,21 @@ func (p *Player) streamTrack(track Track) error {
 		err    error
 	}
 	packets := make(chan readResult, readAheadFrames)
+	packetCh := packets
+	initialPacketCh := packetCh
 	go func() {
-		defer close(packets)
+		defer close(initialPacketCh)
 		for {
 			packet, err := stream.NextPacket()
 			if err != nil {
 				select {
-				case packets <- readResult{err: err}:
+				case initialPacketCh <- readResult{err: err}:
 				case <-ctx.Done():
 				}
 				return
 			}
 			select {
-			case packets <- readResult{packet: packet}:
+			case initialPacketCh <- readResult{packet: packet}:
 			case <-ctx.Done():
 				return
 			}
@@ -853,7 +950,59 @@ func (p *Player) streamTrack(track Track) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("read opus packet: %w (%s)", res.err, stream.Diagnostics())
+			recoverOffset := p.Position()
+			stream.Close()
+			p.log.Warn("mid-playback stream failure; attempting position-preserving recovery",
+				"chat", p.chat.ID, "title", track.Title, "position", recoverOffset.Round(time.Second), "err", res.err)
+
+			recovered := false
+			if !localPlayback && p.res != nil {
+				if invalidator, ok := p.res.(interface{ InvalidateStreamURL(string) }); ok {
+					invalidator.InvalidateStreamURL(track.URL)
+				}
+				if refreshed, refreshErr := p.res.StreamURL(ctx, track.URL); refreshErr == nil {
+					if replacement, startErr := startAudio(refreshed, recoverOffset); startErr == nil {
+						stream = replacement
+						recovered = true
+						p.log.Info("mid-playback direct stream refreshed", "chat", p.chat.ID, "position", recoverOffset.Round(time.Second))
+					}
+				}
+			}
+			if !recovered && !track.Live && p.cache != nil {
+				if downloaded, downloadErr := p.cache.Download(ctx, track); downloadErr == nil {
+					if replacement, startErr := startAudio(downloaded, recoverOffset); startErr == nil {
+						stream = replacement
+						recovered = true
+						p.log.Info("mid-playback recovered from download cache", "chat", p.chat.ID, "position", recoverOffset.Round(time.Second))
+					}
+				}
+			}
+			if !recovered {
+				return fmt.Errorf("read opus packet and recovery failed: %w (%s)", res.err, stream.Diagnostics())
+			}
+
+			packets = make(chan readResult, readAheadFrames)
+			packetCh = packets
+			recoveryPacketCh := packetCh
+			go func() {
+				defer close(recoveryPacketCh)
+				for {
+					packet, packetErr := stream.NextPacket()
+					if packetErr != nil {
+						select {
+						case recoveryPacketCh <- readResult{err: packetErr}:
+						case <-ctx.Done():
+						}
+						return
+					}
+					select {
+					case recoveryPacketCh <- readResult{packet: packet}:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+			continue
 		}
 		if err := p.waitWhilePaused(ctx); err != nil {
 			return err

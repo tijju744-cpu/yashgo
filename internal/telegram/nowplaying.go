@@ -29,6 +29,7 @@ import (
 	"golang.org/x/image/math/fixed"
 
 	"gomusicbot/internal/music"
+	"gomusicbot/internal/ytdl"
 )
 
 const (
@@ -38,8 +39,8 @@ const (
 	nowPlayingHeight       = nowPlayingDesignHeight
 	relatedCardCount       = 4
 	relatedCandidateLimit  = 8
-	relatedSearchWait      = 15 * time.Second
-	relatedArtworkWait     = 18 * time.Second
+	relatedSearchWait      = 10 * time.Second
+	relatedArtworkWait     = 16 * time.Second
 )
 
 type relatedThumbnail struct {
@@ -65,7 +66,10 @@ func renderNowPlayingCard(track music.Track, cover image.Image, related ...relat
 		if index < len(related) && oneLine(related[index].track.Title) != "" {
 			return related[index]
 		}
-		return relatedThumbnail{track: music.Track{Title: "Related music", Uploader: "Discover more"}}
+		return relatedThumbnail{
+			track: music.Track{Title: "Related music", Uploader: "Discover more"},
+			cover: nil,
+		}
 	}
 
 	draw.Draw(canvas, canvas.Bounds(), image.NewUniform(color.RGBA{R: 105, G: 48, B: 8, A: 108}), image.Point{}, draw.Over)
@@ -103,7 +107,7 @@ func renderNowPlayingCard(track music.Track, cover image.Image, related ...relat
 func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback string) {
 	go func() {
 		startedAt := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 		defer cancel()
 
 		var cover image.Image
@@ -125,13 +129,15 @@ func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback stri
 			b.log.Warn("could not load song thumbnail", "chat", p.ChatID(), "title", track.Title, "err", thumbnailErr)
 		}
 		card, err := renderNowPlayingCard(track, cover, related...)
+		sendCtx, sendCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer sendCancel()
 		if err == nil {
 			peer := p.Chat().Peer
 			if b.hasBot() && b.apiSender != nil {
-				err = b.apiSender.sendPhoto(ctx, chatIDOfInputPeer(peer), card, nowPlayingCaption(track), nowPlayingMarkupJSON())
+				err = b.apiSender.sendPhoto(sendCtx, chatIDOfInputPeer(peer), card, nowPlayingCaption(track), nowPlayingMarkupJSON())
 			} else if api := b.assistantAPIClient(); api != nil && peer != nil {
 				sender := message.NewSender(api).To(peer)
-				_, err = sender.Upload(message.FromBytes("now-playing.jpg", card)).Photo(ctx, styling.Plain(nowPlayingCaption(track)))
+				_, err = sender.Upload(message.FromBytes("now-playing.jpg", card)).Photo(sendCtx, styling.Plain(nowPlayingCaption(track)))
 			} else {
 				err = errors.New("no Telegram client is available for now-playing image")
 			}
@@ -144,11 +150,11 @@ func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback stri
 
 		peer := p.Chat().Peer
 		if api := b.commandAPI(); api != nil {
-			b.reply(ctx, peer, 0, fallback)
+			b.reply(sendCtx, peer, 0, fallback)
 			return
 		}
 		if api := b.assistantAPIClient(); api != nil && peer != nil {
-			if _, sendErr := sendMessage(ctx, api, peer, 0, fallback); sendErr != nil {
+			if _, sendErr := sendMessage(sendCtx, api, peer, 0, fallback); sendErr != nil {
 				b.log.Warn("could not send now-playing fallback", "chat", p.ChatID(), "err", sendErr)
 			}
 		}
@@ -160,15 +166,37 @@ func (b *Bot) loadRelatedThumbnails(ctx context.Context, p *music.Player, curren
 	defer cancel()
 
 	candidates := make([]music.Track, 0, relatedCandidateLimit)
-	if b.yt != nil {
+	for _, queued := range p.QueueSnapshot() {
+		candidates = appendDistinctRelatedTrack(candidates, current, queued)
+		if len(candidates) >= relatedCardCount {
+			break
+		}
+	}
+
+	if len(candidates) < relatedCardCount && b.yt != nil {
 		artist := strings.TrimSpace(current.Artist)
 		if artist == "" {
 			artist = strings.TrimSpace(current.Uploader)
 		}
 		query := strings.TrimSpace(strings.Join([]string{artist, current.Title, "related songs"}, " "))
 		searchCtx, searchCancel := context.WithTimeout(ctx, relatedSearchWait)
-		results, err := b.yt.Search(searchCtx, query, 12)
+		resultsCh := make(chan []ytdl.Info, 1)
+		go func() {
+			results, err := b.yt.Search(searchCtx, query, 12)
+			if err == nil {
+				resultsCh <- results
+				return
+			}
+			resultsCh <- nil
+		}()
+		results := <-resultsCh
 		searchCancel()
+		var err error
+		if len(results) == 0 {
+			recCtx, recCancel := context.WithTimeout(ctx, relatedSearchWait)
+			results, err = b.yt.Recommendations(recCtx, current.URL, 12)
+			recCancel()
+		}
 		if err != nil && ctx.Err() == nil {
 			b.log.Warn("could not search related tracks for now-playing card", "chat", p.ChatID(), "title", current.Title, "err", err)
 		}
@@ -223,11 +251,10 @@ func completeRelatedThumbnailCards(cards []relatedThumbnail) []relatedThumbnail 
 	if len(available) == 0 {
 		return nil
 	}
-	uniqueCount := len(available)
-	for len(available) < relatedCardCount {
-		available = append(available, available[len(available)%uniqueCount])
+	if len(available) > relatedCardCount {
+		return available[:relatedCardCount]
 	}
-	return available[:relatedCardCount]
+	return available
 }
 
 func appendDistinctRelatedTrack(tracks []music.Track, current, candidate music.Track) []music.Track {
