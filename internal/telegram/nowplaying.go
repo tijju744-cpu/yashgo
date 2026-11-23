@@ -39,8 +39,8 @@ const (
 	nowPlayingHeight       = nowPlayingDesignHeight
 	relatedCardCount       = 4
 	relatedCandidateLimit  = 8
-	relatedSearchWait      = 10 * time.Second
-	relatedArtworkWait     = 16 * time.Second
+	relatedSearchWait      = 3 * time.Second
+	relatedArtworkWait     = 8 * time.Second
 )
 
 type relatedThumbnail struct {
@@ -105,9 +105,10 @@ func renderNowPlayingCard(track music.Track, cover image.Image, related ...relat
 }
 
 func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback string) {
+	queueMessageID, hasQueueCard := b.takeQueueCardForTrack(p.ChatID(), track.URL)
 	go func() {
 		startedAt := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 
 		var cover image.Image
@@ -134,7 +135,17 @@ func (b *Bot) notifyNowPlaying(p *music.Player, track music.Track, fallback stri
 		if err == nil {
 			peer := p.Chat().Peer
 			if b.hasBot() && b.apiSender != nil {
-				err = b.apiSender.sendPhoto(sendCtx, chatIDOfInputPeer(peer), card, nowPlayingCaption(track), nowPlayingMarkupJSON())
+				chatID := chatIDOfInputPeer(peer)
+				if hasQueueCard {
+					err = b.apiSender.editPhoto(sendCtx, chatID, queueMessageID, card, nowPlayingCaption(track), nowPlayingMarkupJSON())
+					if err == nil {
+						b.log.Info("now-playing card updated", "chat", p.ChatID(), "title", track.Title, "duration", time.Since(startedAt))
+						return
+					}
+					b.log.Warn("could not update queued card; sending a new now-playing card", "chat", p.ChatID(), "title", track.Title, "err", err)
+					b.deleteBotMessage(sendCtx, peer, queueMessageID)
+				}
+				err = b.apiSender.sendPhoto(sendCtx, chatID, card, nowPlayingCaption(track), nowPlayingMarkupJSON())
 			} else if api := b.assistantAPIClient(); api != nil && peer != nil {
 				sender := message.NewSender(api).To(peer)
 				_, err = sender.Upload(message.FromBytes("now-playing.jpg", card)).Photo(sendCtx, styling.Plain(nowPlayingCaption(track)))
@@ -189,17 +200,12 @@ func (b *Bot) loadRelatedThumbnails(ctx context.Context, p *music.Player, curren
 			}
 			resultsCh <- nil
 		}()
-		results := <-resultsCh
+		var results []ytdl.Info
+		select {
+		case results = <-resultsCh:
+		case <-searchCtx.Done():
+		}
 		searchCancel()
-		var err error
-		if len(results) == 0 {
-			recCtx, recCancel := context.WithTimeout(ctx, relatedSearchWait)
-			results, err = b.yt.Recommendations(recCtx, current.URL, 12)
-			recCancel()
-		}
-		if err != nil && ctx.Err() == nil {
-			b.log.Warn("could not search related tracks for now-playing card", "chat", p.ChatID(), "title", current.Title, "err", err)
-		}
 		for _, result := range results {
 			candidates = appendDistinctRelatedTrack(candidates, current, music.Track{
 				Title:     result.Title,

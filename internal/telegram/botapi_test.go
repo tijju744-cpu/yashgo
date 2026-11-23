@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -47,6 +48,26 @@ func TestSendTextWithIDReturnsMessageID(t *testing.T) {
 	}
 	if id != 123 {
 		t.Fatalf("message id = %d, want 123", id)
+	}
+}
+
+func TestBotAPITransportErrorsRedactToken(t *testing.T) {
+	const token = "secret-token"
+	sentinel := errors.New("connection refused")
+	sender := &botAPISender{token: token}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("request %s: %w", req.URL, sentinel)
+	})}
+
+	err := sender.sendText(context.Background(), -100123, "test", 0, "", nil)
+	if err == nil {
+		t.Fatal("sendText returned nil error")
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatalf("transport error exposed bot token: %v", err)
+	}
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("redacted error lost its cause: %v", err)
 	}
 }
 
@@ -227,7 +248,7 @@ func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
 		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":123}}`)),
 			Header:     make(http.Header),
 		}, nil
 	})}
@@ -235,6 +256,93 @@ func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
 	err := sender.sendPhoto(context.Background(), -100123, photoBytes, "Now playing", markup)
 	if err != nil {
 		t.Fatalf("sendPhoto returned an error: %v", err)
+	}
+}
+
+func TestSendPhotoWithIDReturnsMessageID(t *testing.T) {
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"message_id":456}}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	id, err := sender.sendPhotoWithID(context.Background(), -100123, []byte("photo"), "Queued", nil)
+	if err != nil {
+		t.Fatalf("sendPhotoWithID returned an error: %v", err)
+	}
+	if id != 456 {
+		t.Fatalf("message id = %d, want 456", id)
+	}
+}
+
+func TestEditPhotoReplacesQueuedCardMedia(t *testing.T) {
+	photoBytes := []byte("now-playing image")
+	markup := nowPlayingMarkupJSON()
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/bottest-token/editMessageMedia" {
+			t.Errorf("request path = %q, want editMessageMedia", req.URL.Path)
+		}
+		mediaType, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+		if err != nil {
+			t.Fatalf("parse Content-Type: %v", err)
+		}
+		if mediaType != "multipart/form-data" {
+			t.Fatalf("Content-Type = %q, want multipart/form-data", mediaType)
+		}
+		reader := multipart.NewReader(req.Body, params["boundary"])
+		fields := make(map[string]string)
+		photoSeen := false
+		for {
+			part, err := reader.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("read multipart part: %v", err)
+			}
+			data, err := io.ReadAll(part)
+			if err != nil {
+				t.Fatalf("read multipart data: %v", err)
+			}
+			if part.FormName() == "photo" {
+				photoSeen = true
+				if string(data) != string(photoBytes) {
+					t.Errorf("photo data = %q, want %q", data, photoBytes)
+				}
+			} else {
+				fields[part.FormName()] = string(data)
+			}
+		}
+		if fields["chat_id"] != "-100123" || fields["message_id"] != "456" {
+			t.Errorf("edit fields = %#v", fields)
+		}
+		var media map[string]string
+		if err := json.Unmarshal([]byte(fields["media"]), &media); err != nil {
+			t.Fatalf("decode media: %v", err)
+		}
+		if media["type"] != "photo" || media["media"] != "attach://photo" || media["caption"] != "Now playing" {
+			t.Errorf("edited media = %#v", media)
+		}
+		if !photoSeen {
+			t.Error("multipart request did not contain a photo")
+		}
+		var gotMarkup map[string]any
+		if err := json.Unmarshal([]byte(fields["reply_markup"]), &gotMarkup); err != nil {
+			t.Errorf("decode reply markup: %v", err)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{}}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	if err := sender.editPhoto(context.Background(), -100123, 456, photoBytes, "Now playing", markup); err != nil {
+		t.Fatalf("editPhoto returned an error: %v", err)
 	}
 }
 

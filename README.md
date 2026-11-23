@@ -88,22 +88,17 @@ brew install ffmpeg yt-dlp
    ```
 
    ```dotenv
-   TG_APP_ID=123456
-   TG_APP_HASH=0123456789abcdef0123456789abcdef
-
-   # commands ke liye bot (optional)
-   BOT_TOKEN=123456:ABC-DEF...
+   API_ID=123456
+   API_HASH=0123456789abcdef0123456789abcdef
+   TOKEN=123456:ABC-DEF...
+   STRING1=1BVtsOK...               # ek assistant session; phone/OTP ki zaroorat nahi
+   MONGO_URI=mongodb+srv://user:pass@cluster.mongodb.net/
+   DB_NAME=MusicBot
    OWNER_ID=8488050150
-
-   # streaming ke liye assistant account
-   ASSISTANT_SESSION=1BVtsOK...     # ya TG_PHONE=+9198...
-
-   # per-chat settings ke liye MongoDB (optional)
-   MONGODB_URI=mongodb+srv://user:pass@cluster.mongodb.net/
-   MONGODB_DB=musicbot
-
-   LOG_CHAT=@my_logs                # optional audit log channel
-   YTDLP_COOKIES_FILE=C:/private/cookies.txt  # optional local yt-dlp cookies
+   LOGGER_ID=-1001234567890
+   DOWNLOADS_DIR=data/cache/downloads
+   DEVS=123456789
+   ENABLE_VPLAY=false
    ```
 
    Cookie files contain account session secrets. Keep this file local, do not
@@ -116,8 +111,16 @@ brew install ffmpeg yt-dlp
    go run ./cmd/musicbot
    ```
 
-   Pehli baar Telegram login code maangega (agar `TG_AUTH_CODE` set nahi hai).
-   Login ke baad `session.json` ban jaata hai — **isko kabhi commit/ share mat karo**.
+   `STRING1`–`STRING10` mein pehli non-empty session assistant login ke liye
+   use hoti hai; Go bot ek assistant account chalata hai. `API_ID` aur
+   `API_HASH` Telegram MTProto client ke liye phir bhi zaroori hain. Session
+   string na ho tabhi phone/OTP login chahiye. Login ke baad session file
+   ban jaati hai — **isko kabhi commit/share mat karo**.
+
+   `.env.example` mein `API_URL`, `API_KEY`, `DEFAULT_SERVICE`, aur
+   `COOKIES_URL` compatibility placeholders hain, lekin is Go implementation
+   mein use nahi hote. Cookies ke liye local `YTDLP_COOKIES_FILE` environment
+   variable set karein; cookies URL fetch nahi kiya jata.
 
 4. **Group me add karo** — supergroup hona chahiye (basic group me voice chat nahi
    hota). Assistant account **aur** bot account (`BOT_TOKEN`) dono ko group me
@@ -163,8 +166,8 @@ brew install ffmpeg yt-dlp
 | `/loop off\|track\|queue` | repeat mode |
 | `/volume [0-200]` | volume dekho/set karo |
 | `/filter off\|bassboost\|nightcore\|vaporwave\|8d` | audio effect |
-| `/join`, `/leave` | voice chat join / leave |
-| `/247 on\|off` | idle hone par bhi VC me rehna |
+| `/join`, `/leave` | voice chat join / leave (leave admin-only) |
+| `/247 on\|off` | idle hone par bhi VC me rehna (admin-only) |
 | `/setlog on\|off` | is chat me playback audit log (admin only) |
 | `/stats` | uptime, active calls, queue, memory, goroutines |
 | `/id` | chat ID + aapka user ID |

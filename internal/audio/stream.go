@@ -27,6 +27,8 @@ type Options struct {
 	Offset time.Duration
 	// Filters is an ffmpeg audio filter chain applied after the volume.
 	Filters []string
+	// Bitrate is the Opus encoder bitrate in bits per second.
+	Bitrate int
 }
 
 // Stream is a running ffmpeg process yielding 20 ms Opus packets.
@@ -90,7 +92,13 @@ func buildArgs(url string, opts Options) []string {
 	args = append(args, "-i", url, "-vn", "-sn", "-dn")
 
 	filters := make([]string, 0, len(opts.Filters)+1)
-	if opts.Volume > 0 && opts.Volume != 100 {
+	if opts.Volume < 0 {
+		opts.Volume = 0
+	}
+	if opts.Volume > 200 {
+		opts.Volume = 200
+	}
+	if opts.Volume != 100 {
 		filters = append(filters, fmt.Sprintf("volume=%.2f", float64(opts.Volume)/100))
 	}
 	filters = append(filters, opts.Filters...)
@@ -102,7 +110,7 @@ func buildArgs(url string, opts Options) []string {
 		"-ac", "2",
 		"-ar", "48000",
 		"-c:a", "libopus",
-		"-b:a", "96k",
+		"-b:a", audioBitrate(opts.Bitrate),
 		"-vbr", "on",
 		"-compression_level", "5",
 		"-frame_duration", "20",
@@ -112,6 +120,13 @@ func buildArgs(url string, opts Options) []string {
 		"pipe:1",
 	)
 	return args
+}
+
+func audioBitrate(bitrate int) string {
+	if bitrate < 16000 || bitrate > 512000 {
+		bitrate = 128000
+	}
+	return strconv.Itoa(bitrate)
 }
 
 func isHTTP(url string) bool {

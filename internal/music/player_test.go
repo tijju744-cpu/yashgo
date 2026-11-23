@@ -74,6 +74,34 @@ func TestEnqueuePrefetchesNextTrack(t *testing.T) {
 	}
 }
 
+func TestRemoveQueuedURLsAndFindPosition(t *testing.T) {
+	player := newPlayer(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil, Options{}, ChatInfo{}, nil, nil)
+	t.Cleanup(func() { player.Close("test cleanup") })
+	tracks := []Track{
+		{URL: "https://youtu.be/one"},
+		{URL: "https://youtu.be/two"},
+		{URL: "https://youtu.be/three"},
+	}
+	if _, err := player.Enqueue(tracks); err != nil {
+		t.Fatal(err)
+	}
+
+	if position, ok := player.QueuePositionByURL(tracks[2].URL); !ok || position != 2 {
+		t.Fatalf("position = %d, found = %t; want 2, true", position, ok)
+	}
+	removed := player.RemoveQueuedURLs([]string{tracks[0].URL, tracks[2].URL, "https://youtu.be/missing"})
+	if removed != 2 {
+		t.Fatalf("removed %d tracks, want 2", removed)
+	}
+	got := player.QueueSnapshot()
+	if len(got) != 1 || got[0].URL != tracks[1].URL {
+		t.Fatalf("remaining queue = %#v, want only %q", got, tracks[1].URL)
+	}
+	if _, ok := player.QueuePositionByURL(tracks[2].URL); ok {
+		t.Fatal("removed track still has a queue position")
+	}
+}
+
 func TestNextFrameDeadlineRebasesLatePackets(t *testing.T) {
 	now := time.Unix(100, 0)
 	deadline := nextFrameDeadline(now.Add(-100*time.Millisecond), now)
@@ -167,6 +195,43 @@ func TestEnqueueWithStatusStartsIdlePlayer(t *testing.T) {
 	}
 	if !startsNow {
 		t.Fatal("track should start immediately when the player is idle")
+	}
+}
+
+func TestAudioSettingsCanBeChangedWhilePlayerIsIdle(t *testing.T) {
+	player := &Player{queue: NewQueue(10)}
+	if err := player.SetVolume(0); err != nil {
+		t.Fatalf("SetVolume while idle: %v", err)
+	}
+	if got := player.Volume(); got != 0 {
+		t.Fatalf("idle volume = %d, want 0", got)
+	}
+	if err := player.SetFilter(FilterBassboost); err != nil {
+		t.Fatalf("SetFilter while idle: %v", err)
+	}
+	if got := player.Filter(); got != FilterBassboost {
+		t.Fatalf("idle filter = %q, want %q", got, FilterBassboost)
+	}
+}
+
+func TestPlayNowReplacesQueueAndRequestsCurrentTrackSkip(t *testing.T) {
+	player := &Player{
+		current: &Track{URL: "https://youtu.be/current"},
+		queue:   NewQueue(10),
+		wake:    make(chan struct{}, 1),
+	}
+	if err := player.queue.Push(Track{URL: "https://youtu.be/old-queued"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := player.PlayNow(Track{URL: "https://youtu.be/lofi"}); err != nil {
+		t.Fatalf("PlayNow: %v", err)
+	}
+	items := player.QueueSnapshot()
+	if len(items) != 1 || trackKey(items[0]) != trackKey(Track{URL: "https://youtu.be/lofi"}) {
+		t.Fatalf("queue after PlayNow = %#v, want only lofi", items)
+	}
+	if !player.forceSkip {
+		t.Fatal("PlayNow did not request preemption of the current track")
 	}
 }
 

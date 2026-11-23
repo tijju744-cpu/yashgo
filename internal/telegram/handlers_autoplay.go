@@ -9,70 +9,148 @@ package telegram
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/gotd/td/tg"
 	"gomusicbot/internal/music"
 	"gomusicbot/internal/store"
 	"gomusicbot/internal/ytdl"
 )
 
+const autoplayToggleCallback = "autoplay_toggle"
+
 func (b *Bot) cmdAutoplay(c *cmdCtx, args string) {
-	if !b.requireAdmin(c) {
+	if !b.requireGroupAdmin(c) {
+		return
+	}
+	if strings.TrimSpace(args) != "" {
+		b.say(c, "❓ Use "+b.cfg.Prefix+"autoplay while a song is playing, then toggle autoplay with the button.")
+		return
+	}
+	player := b.manager.Get(c.chatID)
+	if player == nil || player.Closed() {
+		b.say(c, "Bot is not streaming in the voice chat.")
+		return
+	}
+	if _, playing := player.Current(); !playing {
+		b.say(c, "Bot is not streaming in the voice chat.")
+		return
+	}
+	enabled := b.store.Get(c.chatID).AutoPlay
+	if err := b.sendStyled(c.ctx, c.peer, c.replyTo, autoplayControlText(),
+		autoplayMarkup(enabled), autoplayMarkupJSON(enabled)); err != nil {
+		b.log.Warn("could not send autoplay control", "chat", c.chatID, "err", err)
+		b.say(c, "❌ Could not open autoplay controls.")
+	}
+}
+
+func (b *Bot) handleAutoplayCallback(
+	ctx context.Context,
+	q *tg.UpdateBotCallbackQuery,
+	peer tg.InputPeerClass,
+	answer func(string),
+) {
+	if !b.spam.allowCallback(q.UserID, autoplayToggleCallback) {
+		answer("Please wait a moment")
+		return
+	}
+	if peer == nil {
+		answer("Could not find this chat")
 		return
 	}
 
-	switch strings.ToLower(strings.TrimSpace(args)) {
-	case "":
-		state := "off"
-		if b.store.Get(c.chatID).AutoPlay {
-			state = "on"
-		}
-		b.say(c, "🔁 Related autoplay: "+state+"\nUsage: "+b.cfg.Prefix+"autoplay on|off")
-	case "on", "enable", "enabled":
-		callID := int64(0)
-		pending := true
-		if chat, err := b.chatInfo(c.ctx, c.entities, c.msg.PeerID); err == nil && chat.Call != nil {
-			callID = chat.Call.ID
-			pending = false
-		}
-		if err := b.store.Update(c.chatID, func(ch *store.Chat) {
-			ch.AutoPlay = true
-			ch.AutoPlayPending = pending
-			if !pending {
-				ch.VoiceCallID = callID
-			}
-		}); err != nil {
-			b.log.Warn("could not enable related autoplay", "chat", c.chatID, "err", err)
-			b.say(c, "❌ Could not save autoplay setting.")
-			return
-		}
-		if player := b.manager.Get(c.chatID); player != nil && !player.Closed() {
-			_, playing := player.Current()
-			if !playing && player.QueueLength() == 0 {
-				if _, ok := b.lastTrackFor(c.chatID); ok {
-					player.Wake()
-					b.say(c, "🔁 Related autoplay is on. The queue is empty, so I'm searching for a song in the same language as the last track.")
-				} else {
-					b.say(c, "🔁 Related autoplay is on. Play a song first; I'll search for related songs in the same language when the queue ends.")
-				}
-				return
-			}
-		}
-		b.say(c, "🔁 Related autoplay is on. A related song in the same language will be added when the queue ends.")
-	case "off", "disable", "disabled":
-		if err := b.store.Update(c.chatID, func(ch *store.Chat) {
-			ch.AutoPlay = false
-			ch.AutoPlayPending = false
-		}); err != nil {
-			b.log.Warn("could not disable related autoplay", "chat", c.chatID, "err", err)
-			b.say(c, "❌ Could not save autoplay setting.")
-			return
-		}
-		b.say(c, "🔁 Related autoplay is off. The current song will finish normally.")
-	default:
-		b.say(c, "❓ Usage: "+b.cfg.Prefix+"autoplay on|off")
+	chatID := chatIDOf(q.Peer)
+	command := &cmdCtx{
+		ctx:    ctx,
+		msg:    &tg.Message{PeerID: q.Peer},
+		peer:   peer,
+		userID: q.UserID,
+		chatID: chatID,
 	}
+	isAdmin, err := b.isGroupAdmin(command)
+	if err != nil {
+		b.log.Warn("could not verify group admin for autoplay", "chat", chatID, "user", q.UserID, "err", err)
+		answer("Could not verify group admin status")
+		return
+	}
+	if !isAdmin {
+		answer("Only group admins can change autoplay")
+		return
+	}
+
+	player := b.manager.Get(chatID)
+	if player == nil || player.Closed() {
+		answer("Bot is not streaming in the voice chat.")
+		return
+	}
+	if _, playing := player.Current(); !playing {
+		answer("Bot is not streaming in the voice chat.")
+		return
+	}
+
+	callID := int64(0)
+	if call := player.Chat().Call; call != nil {
+		callID = call.ID
+	}
+	enabled, err := b.toggleAutoplay(chatID, callID)
+	if err != nil {
+		b.log.Warn("could not toggle autoplay", "chat", chatID, "err", err)
+		answer("Could not save autoplay setting")
+		return
+	}
+
+	if err := b.editCard(ctx, peer, q.MsgID, autoplayControlText(),
+		autoplayMarkup(enabled), autoplayMarkupJSON(enabled)); err != nil {
+		b.log.Warn("could not update autoplay control", "chat", chatID, "err", err)
+	}
+	state := "disabled"
+	if enabled {
+		state = "enabled"
+	}
+	answer(fmt.Sprintf("Autoplay has been %s.", state))
+}
+
+func (b *Bot) toggleAutoplay(chatID, callID int64) (bool, error) {
+	enabled := false
+	err := b.store.Update(chatID, func(chat *store.Chat) {
+		enabled = !chat.AutoPlay
+		chat.AutoPlay = enabled
+		chat.AutoPlayPending = false
+		if enabled && callID != 0 {
+			chat.VoiceCallID = callID
+		}
+	})
+	return enabled, err
+}
+
+func autoplayControlText() string {
+	return "<b>Autoplay Control</b>\n\nWhen enabled, the bot automatically plays recommended songs when the queue is empty."
+}
+
+func autoplayMarkupJSON(enabled bool) map[string]any {
+	return map[string]any{
+		"inline_keyboard": [][]map[string]any{{
+			{"text": autoplayButtonText(enabled), "callback_data": autoplayToggleCallback},
+		}},
+	}
+}
+
+func autoplayMarkup(enabled bool) tg.ReplyMarkupClass {
+	return &tg.ReplyInlineMarkup{Rows: []tg.KeyboardInlineButtonRow{{
+		Buttons: []tg.KeyboardInlineButton{{
+			Text: autoplayButtonText(enabled),
+			Type: &tg.InlineButtonTypeCallback{Data: []byte(autoplayToggleCallback)},
+		}},
+	}}}
+}
+
+func autoplayButtonText(enabled bool) string {
+	if enabled {
+		return "Autoplay: ON | ✅"
+	}
+	return "Autoplay: OFF | ❌"
 }
 
 func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {

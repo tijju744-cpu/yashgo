@@ -8,11 +8,47 @@
 package ytdl
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+type ytdlRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f ytdlRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestLimitedOutputBoundsOutputAndReportsTruncation(t *testing.T) {
+	output := &limitedOutput{limit: 4}
+	written, err := output.Write([]byte("abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written != 6 {
+		t.Fatalf("Write returned %d bytes, want full write count 6", written)
+	}
+	if !output.exceeded {
+		t.Fatal("limited output did not report truncation")
+	}
+	if !bytes.Equal(output.Bytes(), []byte("abcd")) {
+		t.Fatalf("limited output = %q, want %q", output.Bytes(), "abcd")
+	}
+
+	tail := &limitedOutput{limit: 4, tail: true}
+	if _, err := tail.Write([]byte("abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(tail.Bytes(), []byte("cdef")) {
+		t.Fatalf("stderr tail = %q, want %q", tail.Bytes(), "cdef")
+	}
+}
 
 func TestSetCookiesFileAddsArgumentWithoutSplittingPath(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "cookies file.txt")
@@ -35,6 +71,17 @@ func TestSetCookiesFileRejectsDirectory(t *testing.T) {
 	client := New("yt-dlp", 1, nil)
 	if err := client.SetCookiesFile(t.TempDir()); err == nil {
 		t.Fatal("SetCookiesFile accepted a directory")
+	}
+}
+
+func TestDownloadArgsLimitOnlyBackgroundPrefetch(t *testing.T) {
+	regular := downloadArgs("https://example.com/track", "track.audio", false)
+	if len(regular) > 1 && regular[0] == "--limit-rate" {
+		t.Fatal("foreground download unexpectedly has a bandwidth limit")
+	}
+	prefetch := downloadArgs("https://example.com/track", "track.audio", true)
+	if len(prefetch) < 2 || prefetch[0] != "--limit-rate" || prefetch[1] != "256K" {
+		t.Fatalf("prefetch bandwidth arguments = %#v, want --limit-rate 256K", prefetch)
 	}
 }
 
@@ -79,6 +126,44 @@ func TestIsPlaylistURL(t *testing.T) {
 	}
 	if isPlaylistURL("https://www.youtube.com/watch?v=abc") {
 		t.Fatal("single video URL was detected as a playlist")
+	}
+}
+
+func TestIsSpotifyTrackURL(t *testing.T) {
+	if !isSpotifyTrackURL("https://open.spotify.com/intl-en/track/abc123?si=share") {
+		t.Fatal("Spotify track URL was not detected")
+	}
+	if isSpotifyTrackURL("https://open.spotify.com/playlist/abc123") {
+		t.Fatal("Spotify playlist URL was detected as a track")
+	}
+	if isSpotifyTrackURL("https://example.com/track/abc123") {
+		t.Fatal("non-Spotify URL was detected as a track")
+	}
+}
+
+func TestSpotifyTrackQueryUsesOEmbedTitle(t *testing.T) {
+	trackURL := "https://open.spotify.com/track/abc123?si=share"
+	client := &http.Client{Transport: ytdlRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "open.spotify.com" || req.URL.Path != "/oembed" {
+			t.Errorf("oEmbed request URL = %q, want Spotify oEmbed endpoint", req.URL)
+		}
+		if got := req.URL.Query().Get("url"); got != trackURL {
+			t.Errorf("oEmbed track URL = %q, want %q", got, trackURL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Body:       io.NopCloser(strings.NewReader(`{"title":"  Nit Khair Manga  "}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	query, err := spotifyTrackQueryWithClient(context.Background(), trackURL, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if query != "Nit Khair Manga" {
+		t.Fatalf("Spotify search query = %q, want %q", query, "Nit Khair Manga")
 	}
 }
 

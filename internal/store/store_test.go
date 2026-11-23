@@ -10,6 +10,7 @@ package store
 import (
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -18,7 +19,11 @@ import (
 )
 
 func TestMongoChatUpdateFieldsPersistsDisabledFlags(t *testing.T) {
-	fields, err := mongoChatUpdateFields(Chat{Volume: 80})
+	fields, err := mongoChatUpdateFields(Chat{
+		Volume:    80,
+		VolumeSet: true,
+		AuthUsers: []int64{},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +44,16 @@ func TestMongoChatUpdateFieldsPersistsDisabledFlags(t *testing.T) {
 			t.Errorf("Mongo update field %q = %v, want false", key, value)
 		}
 	}
-	if fields["volume"] != int32(80) {
-		t.Fatalf("volume field = %v, want 80", fields["volume"])
+	if fields["volume"] != 80 {
+		t.Fatalf("volume field = %T(%v), want 80", fields["volume"], fields["volume"])
+	}
+	for _, key := range []string{"volume_set", "voice_call_id", "auth_users", "loop", "channel_play", "filter", "tracks_played"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("Mongo update fields omitted zero-valued %q", key)
+		}
+	}
+	if users, ok := fields["auth_users"].([]int64); !ok || users == nil || len(users) != 0 {
+		t.Fatalf("auth_users = %#v, want an explicit empty array", fields["auth_users"])
 	}
 
 	raw, err := bson.Marshal(fields)
@@ -53,6 +66,25 @@ func TestMongoChatUpdateFieldsPersistsDisabledFlags(t *testing.T) {
 	}
 	if decoded["play_admin_only"] != false {
 		t.Fatalf("decoded play_admin_only = %v, want false", decoded["play_admin_only"])
+	}
+}
+
+func TestJSONStoreUpdateFailureDoesNotChangeCache(t *testing.T) {
+	dir := t.TempDir()
+	blockingParent := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blockingParent, []byte("block"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := &jsonStore{
+		path: filepath.Join(blockingParent, "chats.json"),
+		log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		data: map[int64]Chat{42: {Volume: 80}},
+	}
+	if err := st.Update(42, func(chat *Chat) { chat.Volume = 20 }); err == nil {
+		t.Fatal("Update succeeded with an invalid parent path")
+	}
+	if got := st.Get(42).Volume; got != 80 {
+		t.Fatalf("cached volume after failed update = %d, want unchanged 80", got)
 	}
 }
 

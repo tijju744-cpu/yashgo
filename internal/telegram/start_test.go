@@ -18,11 +18,11 @@ func TestStartRichMessageMatchesWelcomeLayoutAndIncludesPhoto(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"<h2>Hey <i><b>&lt;Alice &amp; Bob&gt;</b></i> 🪶</h2>",
+		"<h2><b>Hey <i><b>&lt;Alice &amp; Bob&gt;</b></i> 🪶</b></h2>",
 		`<table bordered compact>`,
-		`<tr><td align="center">This is <b>Yash Go Music</b>. ♪ [ No Ads ] ♪.`,
+		`<tr><td align="center"><b>This is @music&lt;&amp;. A music player bot with some awesome and useful features. Click on the help button for more info.</b></td></tr>`,
 		`<img src="tg://photo?id=startphoto"/>`,
-		`<tr><td align="center"><i>Use the buttons below to go inside or back.</i></td></tr>`,
+		`<tr><td align="center"><b><i>𝐔𝐬𝐞 𝐭𝐡𝐞 𝐛𝐮𝐭𝐭𝐨𝐧𝐬 𝐛𝐞𝐥𝐨𝐰 𝐭𝐨 𝐠𝐨 𝐢𝐧𝐬𝐢𝐝𝐞 𝐨𝐫 𝐛𝐚𝐜𝐤.</i></b></td></tr>`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("rich message HTML does not contain %q", want)

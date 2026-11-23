@@ -26,6 +26,7 @@ import (
 // Chat is the stored configuration of one chat.
 type Chat struct {
 	Volume          int    `json:"volume,omitempty" bson:"volume,omitempty"`
+	VolumeSet       bool   `json:"volume_set,omitempty" bson:"volume_set,omitempty"`
 	Stay247         bool   `json:"stay_247,omitempty" bson:"stay_247,omitempty"`
 	AutoPlay        bool   `json:"auto_play,omitempty" bson:"auto_play,omitempty"`
 	VoiceCallID     int64  `json:"voice_call_id,omitempty" bson:"voice_call_id,omitempty"`
@@ -56,6 +57,11 @@ type Store interface {
 	Close(ctx context.Context) error
 	// Name reports the active backend, used in logs.
 	Name() string
+}
+
+func cloneChat(chat Chat) Chat {
+	chat.AuthUsers = append([]int64(nil), chat.AuthUsers...)
+	return chat
 }
 
 // Open picks MongoDB when MONGODB_URI is set, otherwise a JSON file.
@@ -111,7 +117,7 @@ func (s *jsonStore) load() error {
 func (s *jsonStore) Get(chatID int64) Chat {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.data[chatID]
+	return cloneChat(s.data[chatID])
 }
 
 func (s *jsonStore) ChatIDs() []int64 {
@@ -170,13 +176,23 @@ func (s *jsonStore) SetSudoIDs(ids []int64) error {
 func (s *jsonStore) Update(chatID int64, mutate func(*Chat)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	chat := s.data[chatID]
+	old, existed := s.data[chatID]
+	old = cloneChat(old)
+	chat := cloneChat(s.data[chatID])
 	mutate(&chat)
 	if s.data == nil {
 		s.data = map[int64]Chat{}
 	}
-	s.data[chatID] = chat
-	return s.saveLocked()
+	s.data[chatID] = cloneChat(chat)
+	if err := s.saveLocked(); err != nil {
+		if existed {
+			s.data[chatID] = old
+		} else {
+			delete(s.data, chatID)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *jsonStore) IncPlayed(chatID int64) {

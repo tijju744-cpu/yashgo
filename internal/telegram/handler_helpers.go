@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gotd/td/tg"
 )
 
 // requireAdmin gates admin-only commands to group admins.
@@ -24,13 +26,52 @@ func (b *Bot) requireAdmin(c *cmdCtx) bool {
 	return false
 }
 
+func (b *Bot) isGroupAdmin(c *cmdCtx) (bool, error) {
+	if c == nil || c.msg == nil {
+		return false, nil
+	}
+	switch c.msg.PeerID.(type) {
+	case *tg.PeerChat, *tg.PeerChannel:
+	default:
+		return false, nil
+	}
+	ids, err := b.adminIDs(c.ctx, c.chatID, c.peer, false)
+	if err != nil {
+		return false, err
+	}
+	return ids[c.userID], nil
+}
+
+func (b *Bot) requireGroupAdmin(c *cmdCtx) bool {
+	ok, err := b.isGroupAdmin(c)
+	if err != nil {
+		b.log.Warn("could not verify group admin", "chat", c.chatID, "user", c.userID, "err", err)
+		b.say(c, "❌ Could not verify group admin status. Please try again.")
+		return false
+	}
+	if !ok {
+		b.say(c, "🚫 This command is for group admins only.")
+		return false
+	}
+	return true
+}
+
 // adminPlayAllowed enforces the per-chat "/admin play on" switch.
 func (b *Bot) adminPlayAllowed(c *cmdCtx) bool {
-	if !b.store.Get(c.chatID).PlayAdminOnly || b.isAdmin(c) {
+	if !b.store.Get(c.chatID).PlayAdminOnly {
 		return true
 	}
-	b.say(c, "🚫 Admin-only mode is on — only group admins can start playback.")
-	return false
+	ok, err := b.isGroupAdmin(c)
+	if err != nil {
+		b.log.Warn("could not verify group admin for playback", "chat", c.chatID, "user", c.userID, "err", err)
+		b.say(c, "❌ Could not verify group admin status. Please try again.")
+		return false
+	}
+	if !ok {
+		b.say(c, "🚫 Admin-only mode is on — only group admins can start playback.")
+		return false
+	}
+	return true
 }
 
 // requirePlayer returns the chat player or explains that nothing is playing.

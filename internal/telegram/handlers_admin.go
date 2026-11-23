@@ -21,7 +21,7 @@ func (b *Bot) cmdReload(c *cmdCtx) {
 	if !b.requireAdmin(c) {
 		return
 	}
-	ids, err := b.reloadAdmins(c.ctx, c.chatID)
+	ids, err := b.reloadAdmins(c.ctx, c.chatID, c.peer)
 	if err != nil {
 		b.say(c, "❌ Could not refresh the admin cache: "+err.Error())
 		return
@@ -31,7 +31,7 @@ func (b *Bot) cmdReload(c *cmdCtx) {
 
 // cmdAdmin toggles chat options, currently only "admin play on|off".
 func (b *Bot) cmdAdmin(c *cmdCtx, args string) {
-	if !b.requireAdmin(c) {
+	if !b.requireGroupAdmin(c) {
 		return
 	}
 	usage := "❓ Usage: " + b.cfg.Prefix + "admin play on|off"
@@ -196,7 +196,10 @@ func (b *Bot) cmdLang(c *cmdCtx, args string) {
 	case "":
 		b.say(c, "🌐 Language: "+current+"\nUsage: "+b.cfg.Prefix+"lang en")
 	case "en", "english":
-		_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.Lang = "en" })
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.Lang = "en" }); err != nil {
+			b.say(c, "❌ Could not save language setting: "+err.Error())
+			return
+		}
 		b.say(c, "🌐 Language set to English.")
 	default:
 		b.say(c, "❌ Only English (en) is supported right now.")
@@ -217,10 +220,16 @@ func (b *Bot) cmdSetLog(c *cmdCtx, args string) {
 	}
 	switch strings.ToLower(args) {
 	case "on", "true", "1":
-		_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.LogEnabled = true })
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.LogEnabled = true }); err != nil {
+			b.say(c, "❌ Could not save logging setting: "+err.Error())
+			return
+		}
 		b.say(c, "📝 Playback logging is on for this chat.")
 	case "off", "false", "0":
-		_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.LogEnabled = false })
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.LogEnabled = false }); err != nil {
+			b.say(c, "❌ Could not save logging setting: "+err.Error())
+			return
+		}
 		b.say(c, "📝 Logging off.")
 	default:
 		b.say(c, "❓ Usage: "+b.cfg.Prefix+"setlog on|off")

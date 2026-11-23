@@ -48,14 +48,6 @@ func New(cfg *config.Config, log *slog.Logger) (*Bot, error) {
 	if err := yt.SetCookiesFile(cfg.YTDLPCookiesFile); err != nil {
 		return nil, err
 	}
-	cache, err := music.NewDownloadCache(music.DefaultCacheDir, music.DefaultMaxCacheBytes, music.DefaultCacheTTL, yt)
-	if err != nil {
-		return nil, err
-	}
-	cache.SetLogger(func(msg string, args ...any) {
-		log.Warn(msg, args...)
-	})
-
 	st, err := store.Open(cfg, log.With("module", "store"))
 	if err != nil {
 		return nil, err
@@ -102,13 +94,23 @@ func New(cfg *config.Config, log *slog.Logger) (*Bot, error) {
 		b.cmdDispatcher.OnBotCallbackQuery(b.onCallbackQuery)
 	}
 
+	downloader := &profileAudioDownloader{yt: yt, client: b.assistantClient}
+	cache, err := music.NewDownloadCache(cfg.DownloadsDir, music.DefaultMaxCacheBytes, music.DefaultCacheTTL, downloader)
+	if err != nil {
+		return nil, err
+	}
+	cache.SetLogger(func(msg string, args ...any) {
+		log.Warn(msg, args...)
+	})
+
 	b.manager = music.NewManager(log.With("module", "player"), yt, music.Options{
-		Volume:      cfg.DefaultVolume,
-		MaxQueue:    cfg.MaxQueueSize,
-		IdleTimeout: cfg.IdleTimeout,
-		FFmpegPath:  cfg.FFmpegPath,
-		Cache:       cache,
-		Downloader:  yt,
+		Volume:       cfg.DefaultVolume,
+		MaxQueue:     cfg.MaxQueueSize,
+		IdleTimeout:  cfg.IdleTimeout,
+		FFmpegPath:   cfg.FFmpegPath,
+		AudioBitrate: cfg.AudioBitrate,
+		Cache:        cache,
+		Downloader:   downloader,
 	}, b)
 	return b, nil
 }
@@ -121,13 +123,10 @@ func (b *Bot) assistantSessionStorage() (session.Storage, error) {
 	if raw == "" {
 		return file, nil
 	}
-	if _, err := os.Stat(b.cfg.SessionFile); err == nil {
-		return file, nil
-	}
 	data, err := session.TelethonSession(raw)
 	if err != nil {
 		// Most session generators emit Pyrogram's format instead.
-		data, err = pyrogramSession(raw, b.cfg.AppID)
+		data, err = pyrogramSession(raw)
 		if err != nil {
 			return nil, fmt.Errorf("ASSISTANT_SESSION is not a valid Telethon/Pyrogram string session: %w", err)
 		}

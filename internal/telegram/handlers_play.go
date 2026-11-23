@@ -26,12 +26,20 @@ func (b *Bot) cmdVPlay(c *cmdCtx, args string) {
 }
 
 func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
+	if video && !b.cfg.EnableVPlay {
+		b.say(c, "❌ Video play is disabled. Set ENABLE_VPLAY=true in .env to enable it.")
+		return
+	}
 	if args == "" {
 		command := "play"
 		if video {
 			command = "vplay"
 		}
-		b.say(c, "❓ Usage: "+b.cfg.Prefix+command+" <song name or YouTube/SoundCloud link>")
+		usage := " <song name or YouTube/SoundCloud link>"
+		if !video {
+			usage = " <song name, YouTube/SoundCloud link, or @username>"
+		}
+		b.say(c, "❓ Usage: "+b.cfg.Prefix+command+usage)
 		return
 	}
 	if !b.adminPlayAllowed(c) {
@@ -61,13 +69,43 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 
 	// A text search should queue only its best match; URL playlists still
 	// resolve all of their entries regardless of this search-result limit.
-	var infos []ytdl.Info
+	resolveStarted := time.Now()
 	var err error
-	if video {
-		infos, err = b.yt.Resolve(resolveCtx, args, 1)
+	var tracks []music.Track
+	if !video && isProfileAudioRequest(args) {
+		tracks, err = b.resolveProfileAudio(resolveCtx, args, c)
 	} else {
-		infos, err = b.yt.ResolveAndStream(resolveCtx, args)
+		var infos []ytdl.Info
+		if video {
+			infos, err = b.yt.Resolve(resolveCtx, args, 1)
+		} else {
+			infos, err = b.yt.ResolveAndStream(resolveCtx, args)
+		}
+		for _, info := range infos {
+			if b.cfg.SongDurationLimit > 0 && info.Duration > b.cfg.SongDurationLimit {
+				continue
+			}
+			tracks = append(tracks, music.Track{
+				Title:         info.Title,
+				URL:           info.WebpageURL,
+				Duration:      info.Duration,
+				Uploader:      info.Uploader,
+				Artist:        info.Artist,
+				Thumbnail:     info.Thumbnail,
+				Live:          info.Live,
+				Video:         video,
+				RequesterID:   c.userID,
+				RequesterName: c.userName,
+			})
+		}
 	}
+	b.log.Info("play request resolution completed",
+		"chat", c.chatID,
+		"video", video,
+		"duration", time.Since(resolveStarted),
+		"tracks", len(tracks),
+		"error", err,
+	)
 	if err != nil {
 		cancelPrepare()
 		prepared := <-prepCh
@@ -79,25 +117,18 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 		return
 	}
 
-	tracks := make([]music.Track, 0, len(infos))
-	for _, info := range infos {
-		tracks = append(tracks, music.Track{
-			Title:         info.Title,
-			URL:           info.WebpageURL,
-			Duration:      info.Duration,
-			Uploader:      info.Uploader,
-			Artist:        info.Artist,
-			Thumbnail:     info.Thumbnail,
-			Live:          info.Live,
-			Video:         video,
-			RequesterID:   c.userID,
-			RequesterName: c.userName,
-		})
-	}
-
 	if len(tracks) == 0 {
+		cancelPrepare()
+		prepared := <-prepCh
+		if prepared.err == nil && prepared.created {
+			prepared.p.Close("play request returned no playable tracks")
+		}
 		loading.finish()
-		b.say(c, "❌ No playable tracks were found.")
+		if !video && isProfileAudioRequest(args) {
+			b.say(c, "❌ No playable profile audio was found for that user.")
+		} else {
+			b.say(c, "❌ No playable tracks were found within the configured duration limit.")
+		}
 		return
 	}
 
@@ -156,21 +187,7 @@ func (b *Bot) sendQueuedTrackCard(c *cmdCtx, track music.Track, position int) {
 		"• " + truncateText(oneLine(track.Title), 90),
 		"• " + trackDuration(track),
 	}, "\n")
-	markup := map[string]any{
-		"inline_keyboard": [][]map[string]any{
-			{
-				{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": fmt.Sprintf("queue:play:%d", position)},
-				{"text": "✖️ ᴄ𝗅𝗈𝗌𝗲", "callback_data": "close"},
-			},
-		},
-	}
-	if b.apiSender != nil {
-		chatID := chatIDOfInputPeer(c.peer)
-		if err := b.apiSender.sendText(c.ctx, chatID, text, c.replyTo, "", markup); err == nil {
-			return
-		}
-	}
-	b.say(c, text)
+	b.sendQueuedCard(c, []music.Track{track}, position, text)
 }
 
 func (b *Bot) sendQueuedPlaylistCard(c *cmdCtx, added int, tracks []music.Track, p *music.Player) {
@@ -184,21 +201,56 @@ func (b *Bot) sendQueuedPlaylistCard(c *cmdCtx, added int, tracks []music.Track,
 	}
 	text := fmt.Sprintf("🎵 𝗔𝗗𝗗𝗘𝗗 𝗧𝗢 𝗤𝗨𝗘𝗨𝗘\n\n• %d tracks from this playlist\n• Next: %s",
 		added, truncateText(oneLine(first.Title), 90))
-	markup := map[string]any{
-		"inline_keyboard": [][]map[string]any{
-			{
-				{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": fmt.Sprintf("queue:play:%d", position)},
-				{"text": "✖️ ᴄ𝗅𝗈𝗌𝗲", "callback_data": "close"},
-			},
-		},
+	requested := make(map[string]bool, len(tracks))
+	for _, track := range tracks {
+		requested[track.URL] = true
 	}
-	if b.apiSender != nil {
-		chatID := chatIDOfInputPeer(c.peer)
-		if err := b.apiSender.sendText(c.ctx, chatID, text, c.replyTo, "", markup); err == nil {
-			return
+	cardTracks := make([]music.Track, 0, added)
+	for _, queued := range p.QueueSnapshot() {
+		if requested[queued.URL] && len(cardTracks) < added {
+			cardTracks = append(cardTracks, queued)
 		}
 	}
+	if len(cardTracks) == 0 {
+		cardTracks = []music.Track{first}
+	}
+	b.sendQueuedCard(c, cardTracks, position, text)
+}
+
+func (b *Bot) sendQueuedCard(c *cmdCtx, tracks []music.Track, position int, text string) {
+	markup := queuedCardMarkup(position)
+	if b.apiSender != nil {
+		chatID := chatIDOfInputPeer(c.peer)
+		if len(tracks) > 0 {
+			card, err := renderNowPlayingCard(tracks[0], nil)
+			if err == nil {
+				messageID, sendErr := b.apiSender.sendPhotoWithID(c.ctx, chatID, card, text, markup)
+				if sendErr == nil {
+					b.rememberQueueCard(c.chatID, messageID, tracks)
+					return
+				}
+				b.log.Warn("could not send queued photo card", "chat", c.chatID, "err", sendErr)
+			} else {
+				b.log.Warn("could not render queued photo card", "chat", c.chatID, "err", err)
+			}
+		}
+		messageID, err := b.apiSender.sendTextWithID(c.ctx, chatID, text, c.replyTo, "", markup)
+		if err == nil {
+			b.rememberQueueCard(c.chatID, messageID, tracks)
+			return
+		}
+		b.log.Warn("could not send queued text card", "chat", c.chatID, "err", err)
+	}
 	b.say(c, text)
+}
+
+func queuedCardMarkup(position int) map[string]any {
+	return map[string]any{
+		"inline_keyboard": [][]map[string]any{{
+			{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": fmt.Sprintf("queue:play:%d", position)},
+			{"text": "✖️ ᴄ𝗅𝗈𝘀𝗲", "callback_data": fmt.Sprintf("queue:close:%d", position)},
+		}},
+	}
 }
 
 // cmdLofi starts a lofi radio stream (24/7 live) or a "lofi <mood>" search.
@@ -243,11 +295,10 @@ func (b *Bot) cmdLofi(c *cmdCtx, args string) {
 		RequesterID:   c.userID,
 		RequesterName: c.userName,
 	}
-	if _, err := p.Enqueue([]music.Track{track}); err != nil {
+	if err := p.PlayNow(track); err != nil {
 		b.say(c, "⚠️ "+err.Error())
 		return
 	}
-	// A lofi radio loops forever instead of ending with one track.
 	p.SetLoop(music.LoopTrack)
 	if created {
 		b.audit(c.chatID, "🔊 Assistant joined the voice chat")
@@ -333,11 +384,17 @@ func (b *Bot) cmdChannelPlay(c *cmdCtx, args string) {
 	}
 	switch strings.ToLower(arg) {
 	case "disable", "off", "none":
-		_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.ChannelPlay = "" })
+		if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.ChannelPlay = "" }); err != nil {
+			b.say(c, "❌ Could not disable channel play: "+err.Error())
+			return
+		}
 		b.say(c, "📺 Channel play disabled.")
 		return
 	}
-	_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.ChannelPlay = arg })
+	if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.ChannelPlay = arg }); err != nil {
+		b.say(c, "❌ Could not save channel play setting: "+err.Error())
+		return
+	}
 	b.say(c, "📺 Channel play connected: "+arg+"\n▸ New tracks stream automatically when the queue is empty.")
 	b.audit(c.chatID, "📺 channel play set: "+arg)
 }

@@ -51,18 +51,25 @@ func (b *Bot) cmdResume(c *cmdCtx) {
 }
 
 func (b *Bot) cmdSkip(c *cmdCtx, args string) {
-	if !b.requireAdmin(c) {
+	if !b.requireGroupAdmin(c) {
 		return
 	}
 	p := b.requirePlayer(c)
 	if p == nil {
 		return
 	}
+	if _, ok := p.Current(); !ok {
+		b.say(c, "The bot is not streaming in the video chat.")
+		return
+	}
 	count := 1
 	if args != "" {
-		if v, err := strconv.Atoi(args); err == nil && v > 0 {
-			count = v
+		v, err := strconv.Atoi(args)
+		if err != nil || v <= 0 {
+			b.say(c, "❓ Usage: "+b.cfg.Prefix+"skip [positive number]")
+			return
 		}
+		count = v
 	}
 	removed, err := p.Skip(count)
 	if err != nil {
@@ -151,8 +158,11 @@ func (b *Bot) cmdLoop(c *cmdCtx, args string) {
 		b.say(c, "❌ Valid modes: off, track, queue")
 		return
 	}
+	if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.Loop = mode.String() }); err != nil {
+		b.say(c, "❌ Could not save loop mode: "+err.Error())
+		return
+	}
 	p.SetLoop(mode)
-	_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.Loop = mode.String() })
 	b.say(c, "🔁 Loop mode: "+mode.String())
 }
 
@@ -186,12 +196,23 @@ func (b *Bot) cmdVolume(c *cmdCtx, args string) {
 		b.say(c, "❌ Volume must be a number between 0 and 200: "+b.cfg.Prefix+"volume 80")
 		return
 	}
+	oldVolume := p.Volume()
 	if err := p.SetVolume(v); err != nil {
 		b.say(c, "❌ "+err.Error())
 		return
 	}
+	if err := b.store.Update(c.chatID, func(ch *store.Chat) {
+		ch.Volume = v
+		ch.VolumeSet = true
+	}); err != nil {
+		if revertErr := p.SetVolume(oldVolume); revertErr != nil {
+			b.log.Error("could not restore volume after persistence failure", "chat", c.chatID, "err", revertErr)
+		}
+		b.restartVideoPresentation(p)
+		b.say(c, "❌ Could not save volume: "+err.Error())
+		return
+	}
 	b.restartVideoPresentation(p)
-	_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.Volume = v })
 	b.say(c, fmt.Sprintf("🔊 Volume set to %d%%", v))
 }
 
@@ -269,12 +290,20 @@ func (b *Bot) cmdFilter(c *cmdCtx, args string) {
 		b.say(c, "❌ Unknown filter. Use off, bassboost, nightcore, vaporwave, 8d")
 		return
 	}
+	oldFilter := p.Filter()
 	if err := p.SetFilter(filter); err != nil {
 		b.say(c, "❌ "+err.Error())
 		return
 	}
+	if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.Filter = string(filter) }); err != nil {
+		if revertErr := p.SetFilter(oldFilter); revertErr != nil {
+			b.log.Error("could not restore filter after persistence failure", "chat", c.chatID, "err", revertErr)
+		}
+		b.restartVideoPresentation(p)
+		b.say(c, "❌ Could not save filter: "+err.Error())
+		return
+	}
 	b.restartVideoPresentation(p)
-	_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.Filter = string(filter) })
 	b.say(c, "🎛 Filter: "+filter.Label())
 }
 
@@ -293,6 +322,9 @@ func (b *Bot) cmdJoin(c *cmdCtx) {
 }
 
 func (b *Bot) cmdLeave(c *cmdCtx) {
+	if !b.requireAdmin(c) {
+		return
+	}
 	b.stopVideoPresentation(c.chatID)
 	if !b.manager.Leave(c.chatID, "leave command") {
 		b.say(c, "ℹ️ I am not in any voice chat.")
@@ -303,6 +335,9 @@ func (b *Bot) cmdLeave(c *cmdCtx) {
 }
 
 func (b *Bot) cmdStay(c *cmdCtx, args string) {
+	if !b.requireAdmin(c) {
+		return
+	}
 	p := b.requirePlayer(c)
 	if p == nil {
 		return
@@ -311,9 +346,21 @@ func (b *Bot) cmdStay(c *cmdCtx, args string) {
 		b.say(c, fmt.Sprintf("ℹ️ 24/7 mode: %v", p.Stay247()))
 		return
 	}
-	on := strings.EqualFold(args, "on") || strings.EqualFold(args, "true") || args == "1"
+	var on bool
+	switch strings.ToLower(strings.TrimSpace(args)) {
+	case "on", "true", "1":
+		on = true
+	case "off", "false", "0":
+		on = false
+	default:
+		b.say(c, "❓ Usage: "+b.cfg.Prefix+"247 on|off")
+		return
+	}
+	if err := b.store.Update(c.chatID, func(ch *store.Chat) { ch.Stay247 = on }); err != nil {
+		b.say(c, "❌ Could not save 24/7 mode: "+err.Error())
+		return
+	}
 	p.SetStay247(on)
-	_ = b.store.Update(c.chatID, func(ch *store.Chat) { ch.Stay247 = on })
 	if on {
 		b.say(c, "♾ 24/7 mode on: I will stay in the voice chat even when the queue ends.")
 		return

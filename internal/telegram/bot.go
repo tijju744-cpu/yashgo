@@ -97,11 +97,17 @@ type Bot struct {
 	lastTrack    map[int64]music.Track
 	recentTracks map[int64][]autoplayHistoryEntry
 
+	profileAudioMu    sync.Mutex
+	profileAudioCache map[int64]profileAudioCacheEntry
+
 	startImageMu   sync.Mutex
 	lastStartImage string
 
 	presentationMu sync.Mutex
 	presentations  map[int64]*videoPresentationRun
+
+	queueCardMu sync.Mutex
+	queueCards  map[queueCardKey]queueCardState
 
 	closeOnce sync.Once
 }
@@ -116,16 +122,6 @@ func (b *Bot) assistantAPIClient() *tg.Client {
 	b.apiMu.RLock()
 	defer b.apiMu.RUnlock()
 	return b.assistantAPI
-}
-
-func (b *Bot) botAPIClient() *tg.Client {
-	b.modeMu.RLock()
-	client := b.botClient
-	b.modeMu.RUnlock()
-	if client == nil {
-		return nil
-	}
-	return client.API()
 }
 
 // logChannelHint names the account that must be added to LOG_CHAT.
@@ -1038,12 +1034,16 @@ func (b *Bot) joinChatOnStart(ctx context.Context) {
 			}
 		} else {
 			// Keep the assistant in the call even with an empty queue.
-			_ = b.store.Update(info.ID, func(c *store.Chat) { c.Stay247 = true })
-			if _, err := b.manager.Ensure(ctx, info, func(joinCtx context.Context) (*calls.GroupCall, error) {
+			if err := b.store.Update(info.ID, func(c *store.Chat) { c.Stay247 = true }); err != nil {
+				b.log.Warn("could not save JOIN_CHAT stay setting", "chat", info.ID, "err", err)
+			}
+			player, err := b.manager.Ensure(ctx, info, func(joinCtx context.Context) (*calls.GroupCall, error) {
 				return b.joinCall(joinCtx, info)
-			}); err != nil {
+			})
+			if err != nil {
 				b.log.Warn("JOIN_CHAT: join failed, retrying", "chat", b.cfg.JoinChat, "err", err)
 			} else {
+				player.SetStay247(true)
 				b.log.Info("JOIN_CHAT: assistant is in the voice chat", "chat", b.cfg.JoinChat, "title", info.Title)
 				b.audit(0, fmt.Sprintf("🎧 assistant joined the voice chat: %s", info.Title))
 				return
@@ -1190,14 +1190,18 @@ func (b *Bot) ensurePlayer(c *cmdCtx) (*music.Player, bool, error) {
 	}
 	if created {
 		settings := b.store.Get(chat.ID)
-		if settings.Volume > 0 {
-			_ = p.SetVolume(settings.Volume)
+		if settings.Volume > 0 || settings.VolumeSet {
+			if err := p.SetVolume(settings.Volume); err != nil {
+				b.log.Warn("could not restore chat volume", "chat", chat.ID, "err", err)
+			}
 		}
 		if mode, ok := music.ParseLoopMode(settings.Loop); ok {
 			p.SetLoop(mode)
 		}
 		if filter, ok := music.ParseFilter(settings.Filter); ok {
-			_ = p.SetFilter(filter)
+			if err := p.SetFilter(filter); err != nil {
+				b.log.Warn("could not restore chat filter", "chat", chat.ID, "err", err)
+			}
 		}
 		p.SetStay247(settings.Stay247)
 	}
@@ -1214,7 +1218,7 @@ type adminCacheEntry struct {
 const adminCacheTTL = 10 * time.Minute
 
 // adminIDs returns the chat's admins, refreshing the cache when it is stale.
-func (b *Bot) adminIDs(ctx context.Context, chatID int64, force bool) (map[int64]bool, error) {
+func (b *Bot) adminIDs(ctx context.Context, chatID int64, peer tg.InputPeerClass, force bool) (map[int64]bool, error) {
 	if !force {
 		b.adminMu.RLock()
 		entry, ok := b.adminCache[chatID]
@@ -1223,10 +1227,11 @@ func (b *Bot) adminIDs(ctx context.Context, chatID int64, force bool) (map[int64
 			return entry.ids, nil
 		}
 	}
-	if b.apiSender == nil || chatID == 0 {
+	apiChatID := chatIDOfInputPeer(peer)
+	if b.apiSender == nil || chatID == 0 || apiChatID == 0 {
 		return nil, errors.New("admin list unavailable")
 	}
-	ids, err := b.apiSender.chatAdministrators(ctx, chatID)
+	ids, err := b.apiSender.chatAdministrators(ctx, apiChatID)
 	if err != nil {
 		return nil, err
 	}
@@ -1240,8 +1245,8 @@ func (b *Bot) adminIDs(ctx context.Context, chatID int64, force bool) (map[int64
 }
 
 // reloadAdmins drops the cached list for a chat and fetches it again.
-func (b *Bot) reloadAdmins(ctx context.Context, chatID int64) (map[int64]bool, error) {
-	return b.adminIDs(ctx, chatID, true)
+func (b *Bot) reloadAdmins(ctx context.Context, chatID int64, peer tg.InputPeerClass) (map[int64]bool, error) {
+	return b.adminIDs(ctx, chatID, peer, true)
 }
 
 // isAdmin reports whether the command author may change chat settings.
@@ -1268,15 +1273,14 @@ func (b *Bot) isAdmin(c *cmdCtx) bool {
 			return true
 		}
 	}
-	if ids, err := b.adminIDs(c.ctx, c.chatID, false); err == nil {
+	if ids, err := b.adminIDs(c.ctx, c.chatID, c.peer, false); err == nil {
 		return ids[c.userID]
 	}
 
 	switch p := c.msg.PeerID.(type) {
 	case *tg.PeerChat:
-		// Basic groups have no reliable participant lookup here; allow.
 		_ = p
-		return true
+		return false
 	case *tg.PeerChannel:
 		api := b.commandAPI()
 		channel, ok := c.entities.Channels[p.ChannelID]

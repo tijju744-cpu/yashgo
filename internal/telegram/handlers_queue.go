@@ -16,6 +16,60 @@ import (
 	"time"
 )
 
+type queueCardKey struct {
+	chatID    int64
+	messageID int
+}
+
+type queueCardState struct {
+	tracks []music.Track
+}
+
+func (b *Bot) rememberQueueCard(chatID int64, messageID int, tracks []music.Track) {
+	if messageID == 0 || len(tracks) == 0 {
+		return
+	}
+	b.queueCardMu.Lock()
+	if b.queueCards == nil {
+		b.queueCards = make(map[queueCardKey]queueCardState)
+	}
+	b.queueCards[queueCardKey{chatID: chatID, messageID: messageID}] = queueCardState{
+		tracks: append([]music.Track(nil), tracks...),
+	}
+	b.queueCardMu.Unlock()
+}
+
+func (b *Bot) queuedCard(chatID int64, messageID int) (queueCardState, bool) {
+	b.queueCardMu.Lock()
+	defer b.queueCardMu.Unlock()
+	state, ok := b.queueCards[queueCardKey{chatID: chatID, messageID: messageID}]
+	state.tracks = append([]music.Track(nil), state.tracks...)
+	return state, ok
+}
+
+func (b *Bot) forgetQueueCard(chatID int64, messageID int) {
+	b.queueCardMu.Lock()
+	delete(b.queueCards, queueCardKey{chatID: chatID, messageID: messageID})
+	b.queueCardMu.Unlock()
+}
+
+func (b *Bot) takeQueueCardForTrack(chatID int64, trackURL string) (int, bool) {
+	b.queueCardMu.Lock()
+	defer b.queueCardMu.Unlock()
+	for key, state := range b.queueCards {
+		if key.chatID != chatID {
+			continue
+		}
+		for _, track := range state.tracks {
+			if track.URL == trackURL {
+				delete(b.queueCards, key)
+				return key.messageID, true
+			}
+		}
+	}
+	return 0, false
+}
+
 func (b *Bot) sendQueueCard(c *cmdCtx, text string) {
 	markup := map[string]any{
 		"inline_keyboard": [][]map[string]any{

@@ -20,3 +20,46 @@ func TestEnvStringListSplitsAndTrimsValues(t *testing.T) {
 		t.Fatalf("image URLs = %#v, want %#v", got, want)
 	}
 }
+
+func TestAssistantEnvAliases(t *testing.T) {
+	t.Setenv("API_ID", "24168862")
+	t.Setenv("TG_APP_ID", "999")
+	t.Setenv("API_HASH", "api-hash")
+	t.Setenv("TG_APP_HASH", "legacy-hash")
+	t.Setenv("TOKEN", "bot-token")
+	t.Setenv("STRING1", "")
+	t.Setenv("STRING2", "second-session")
+	t.Setenv("STRING3", "third-session")
+	t.Setenv("ASSISTANT_SESSION", "")
+	t.Setenv("STRING_SESSION", "")
+	t.Setenv("TG_SESSION", "")
+	t.Setenv("MONGO_URI", "mongodb://localhost")
+	t.Setenv("DB_NAME", "MusicBot")
+	t.Setenv("DOWNLOADS_DIR", "audio-cache")
+	t.Setenv("AUDIO_BITRATE", "128000")
+	t.Setenv("SONG_DURATION_LIMIT", "3600")
+	t.Setenv("ENABLE_VPLAY", "true")
+	t.Setenv("OWNER_ID", "")
+
+	if got := envIntAliases(0, "API_ID", "TG_APP_ID"); got != 24168862 {
+		t.Fatalf("API_ID alias = %d, want 24168862", got)
+	}
+	if got := envStringAliases("", "API_HASH", "TG_APP_HASH"); got != "api-hash" {
+		t.Fatalf("API_HASH alias = %q", got)
+	}
+	if got := envStringAliases("", "TOKEN", "BOT_TOKEN"); got != "bot-token" {
+		t.Fatalf("TOKEN alias = %q", got)
+	}
+	if got := assistantSessionFromEnv(); got != "second-session" {
+		t.Fatalf("assistant session = %q, want first non-empty STRINGn", got)
+	}
+	if got := envStringAliases("", "MONGO_URI", "MONGODB_URI"); got != "mongodb://localhost" {
+		t.Fatalf("MONGO_URI alias = %q", got)
+	}
+	if got := envInt64Aliases(0, "OWNER_ID"); got != 0 {
+		t.Fatalf("empty OWNER_ID = %d, want 0", got)
+	}
+	if got := envBoolAliases(false, "ENABLE_VPLAY"); !got {
+		t.Fatal("ENABLE_VPLAY was not parsed")
+	}
+}

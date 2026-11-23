@@ -49,20 +49,6 @@ func (b *Bot) startLoading(c *cmdCtx) *loadingMessage {
 	}
 	handle.chatID = chatIDOfInputPeer(c.peer)
 
-	if b.apiSender != nil {
-		id, err := b.apiSender.sendTextWithID(c.ctx, handle.chatID, loadingMessageText, c.replyTo, "", nil)
-		if err == nil && id > 0 {
-			handle.botAPI = b.apiSender
-			handle.messageID = id
-			b.log.Debug("loading indicator started", "chat", c.chatID, "message", id)
-			go handle.animate()
-			return handle
-		}
-		if err != nil {
-			b.log.Warn("could not send loading message", "err", err)
-		}
-	}
-
 	api := b.commandAPI()
 	if api == nil {
 		api = b.assistantAPIClient()
@@ -77,7 +63,21 @@ func (b *Bot) startLoading(c *cmdCtx) *loadingMessage {
 			return handle
 		}
 		if err != nil {
-			b.log.Warn("could not send loading message", "err", err)
+			b.log.Warn("could not send loading message through MTProto", "err", err)
+		}
+	}
+
+	if b.apiSender != nil && handle.chatID != 0 {
+		id, err := b.apiSender.sendTextWithID(c.ctx, handle.chatID, loadingMessageText, c.replyTo, "", nil)
+		if err == nil && id > 0 {
+			handle.botAPI = b.apiSender
+			handle.messageID = id
+			b.log.Debug("loading indicator started", "chat", c.chatID, "message", id)
+			go handle.animate()
+			return handle
+		}
+		if err != nil {
+			b.log.Warn("could not send loading message through Bot API", "err", err)
 		}
 	}
 	return nil
@@ -85,7 +85,7 @@ func (b *Bot) startLoading(c *cmdCtx) *loadingMessage {
 
 func (m *loadingMessage) animate() {
 	defer close(m.done)
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
 	dots := 1

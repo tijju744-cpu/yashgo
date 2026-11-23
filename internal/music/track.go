@@ -11,20 +11,24 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/gotd/td/tg"
 )
 
 // Track is one queue entry.
 type Track struct {
-	Title         string
-	URL           string
-	Duration      time.Duration
-	Uploader      string
-	Artist        string
-	Thumbnail     string
-	Live          bool
-	Video         bool
-	RequesterID   int64
-	RequesterName string
+	Title            string
+	URL              string
+	Duration         time.Duration
+	Uploader         string
+	Artist           string
+	Thumbnail        string
+	Live             bool
+	Video            bool
+	TelegramDocument *tg.Document
+	TelegramOwner    *tg.InputUser
+	RequesterID      int64
+	RequesterName    string
 }
 
 func trackKey(t Track) string {

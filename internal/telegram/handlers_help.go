@@ -30,7 +30,7 @@ func (b *Bot) adminHelpText() string {
 		p + "seek [secs] — sᴇᴇᴋ sᴛʀᴇᴀᴍ ᴛᴏ ɢɪᴠᴇɴ ᴅᴜʀᴀᴛɪᴏɴ.",
 		p + "seekback [secs] — ʙᴀᴄᴋᴡᴀʀᴅ sᴇᴇᴋ ᴛʜᴇ sᴛʀᴇᴀᴍ.",
 		p + "reload — ʀᴇꜰʀᴇsʜ ᴀᴅᴍɪɴ ᴄᴀᴄʜᴇ.",
-		p + "admin play [on/off] — only group admins can start playback when on.",
+		p + "admin play [on/off] — group admins only; when on, only group admins can start playback.",
 		p + "addcookies — show how to configure a local yt-dlp cookies file.",
 	}
 	lines = append(lines, p+"setlog on|off — log playback events in this chat")
@@ -114,13 +114,13 @@ func (b *Bot) playHelpText() string {
 	lines := []string{
 		"<u>⚙️ PLAY COMMANDS :</u>",
 		"",
-		p + "autoplay on|off : QUEUE A RELATED SONG IN THE SAME LANGUAGE AS THE LAST TRACK.",
+		p + "autoplay : GROUP ADMINS ONLY; OPEN THE AUTOPLAY CONTROL WHILE A SONG IS PLAYING.",
 		"",
 		p + "mood on|off : OPEN OR DISABLE THE HINDI MOOD PLAYLIST BUTTONS.",
 		"",
 		"force : STANDS FOR FORCE PLAY.",
 		"",
-		p + "play : STREAM AUDIO FOR THE REQUESTED TRACK.",
+		p + "play : STREAM AUDIO FOR A TRACK OR PLAY PROFILE AUDIO WITH @USERNAME.",
 		"",
 		p + "vplay : STREAM AUDIO AND VIDEO IN THE ACTIVE VOICE CHAT.",
 		"",
@@ -132,7 +132,7 @@ func (b *Bot) playHelpText() string {
 		"",
 		p + "channelplay [ID/DISABLE] : CONNECT CHANNEL TO GROUP AND STREAM.",
 		"",
-		"Example: " + p + "play Blinding Lights",
+		"Examples: " + p + "play Blinding Lights  |  " + p + "play @username",
 	}
 	body := "<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
 	return body

@@ -13,6 +13,7 @@ import (
 
 	"github.com/gotd/td/tgerr"
 	"gomusicbot/internal/config"
+	"gomusicbot/internal/music"
 	"gomusicbot/internal/store"
 )
 
@@ -76,6 +77,38 @@ func TestPingMarkupIncludesConfiguredSupportButton(t *testing.T) {
 	button := markup[0][0]
 	if button["text"] != "『 ꜱᴜᴘᴘᴏʀᴛ 』" || button["url"] != "https://t.me/supportgroup" {
 		t.Fatalf("support button = %#v", button)
+	}
+}
+
+func TestQueuedCardCallbacksTrackPlayAndCloseActions(t *testing.T) {
+	markup := queuedCardMarkup(3)
+	keyboard, ok := markup["inline_keyboard"].([][]map[string]any)
+	if !ok || len(keyboard) != 1 || len(keyboard[0]) != 2 {
+		t.Fatalf("queued card keyboard = %#v", markup["inline_keyboard"])
+	}
+	if got := keyboard[0][0]["callback_data"]; got != "queue:play:3" {
+		t.Errorf("play callback = %v, want queue:play:3", got)
+	}
+	if got := keyboard[0][1]["callback_data"]; got != "queue:close:3" {
+		t.Errorf("close callback = %v, want queue:close:3", got)
+	}
+}
+
+func TestQueueCardIsConsumedForMatchingTrack(t *testing.T) {
+	bot := &Bot{}
+	track := music.Track{URL: "https://youtu.be/queued"}
+	bot.rememberQueueCard(42, 17, []music.Track{track})
+
+	state, ok := bot.queuedCard(42, 17)
+	if !ok || len(state.tracks) != 1 || state.tracks[0].URL != track.URL {
+		t.Fatalf("queued card = %#v, found = %t", state, ok)
+	}
+	messageID, ok := bot.takeQueueCardForTrack(42, track.URL)
+	if !ok || messageID != 17 {
+		t.Fatalf("taken card message id = %d, found = %t; want 17, true", messageID, ok)
+	}
+	if _, ok := bot.queuedCard(42, 17); ok {
+		t.Fatal("queue card was not consumed")
 	}
 }
 

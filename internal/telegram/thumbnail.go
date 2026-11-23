@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	maxThumbnailSize   = 4 << 20
-	trackThumbnailWait = 3 * time.Second
+	maxThumbnailSize     = 4 << 20
+	trackThumbnailWait   = 10 * time.Second
+	thumbnailQualityWait = 300 * time.Millisecond
 )
 
 func loadTrackThumbnail(ctx context.Context, rawURL string) (image.Image, error) {
@@ -106,6 +107,17 @@ func loadBestTrackThumbnail(ctx context.Context, track music.Track) (image.Image
 	if len(youtubeURLs) > 1 {
 		candidates = append(candidates, youtubeURLs[1])
 	}
+	return loadBestThumbnailFromURLs(ctx, candidates, loadTrackThumbnail)
+}
+
+func loadBestThumbnailFromURLs(
+	ctx context.Context,
+	candidates []string,
+	fetch func(context.Context, string) (image.Image, error),
+) (image.Image, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	type thumbnailResult struct {
 		cover image.Image
 		err   error
@@ -118,12 +130,13 @@ func loadBestTrackThumbnail(ctx context.Context, track music.Track) (image.Image
 		}
 		seen[rawURL] = true
 		go func(rawURL string) {
-			cover, err := loadTrackThumbnail(ctx, rawURL)
+			cover, err := fetch(ctx, rawURL)
 			results <- thumbnailResult{cover: cover, err: err}
 		}(rawURL)
 	}
 	var best image.Image
 	var lastErr error
+	var qualityWait <-chan time.Time
 	for remaining := len(seen); remaining > 0; remaining-- {
 		select {
 		case <-ctx.Done():
@@ -134,9 +147,14 @@ func loadBestTrackThumbnail(ctx context.Context, track music.Track) (image.Image
 				return nil, lastErr
 			}
 			return nil, ctx.Err()
+		case <-qualityWait:
+			return best, nil
 		case result := <-results:
 			if result.cover != nil {
 				best = preferHigherResolutionThumbnail(best, result.cover)
+				if qualityWait == nil {
+					qualityWait = time.After(thumbnailQualityWait)
+				}
 			}
 			if result.err != nil {
 				lastErr = result.err

@@ -23,7 +23,7 @@ import (
 //
 // String session generators used by most music bots emit this format, while
 // gotd only ships a Telethon decoder, so we handle it here.
-func pyrogramSession(raw string, expectedAppID int) (*session.Data, error) {
+func pyrogramSession(raw string) (*session.Data, error) {
 	raw = strings.TrimSpace(raw)
 	buf, err := decodeSessionBase64(raw)
 	if err != nil {
@@ -34,7 +34,6 @@ func pyrogramSession(raw string, expectedAppID int) (*session.Data, error) {
 	}
 
 	dcID := int(buf[0])
-	apiID := int(binary.BigEndian.Uint32(buf[1:5]))
 	testMode := buf[5] != 0
 	if dcID < 1 || dcID > 5 {
 		return nil, fmt.Errorf("pyrogram session: invalid dc id %d", dcID)
@@ -42,10 +41,6 @@ func pyrogramSession(raw string, expectedAppID int) (*session.Data, error) {
 	if testMode {
 		return nil, fmt.Errorf("pyrogram session: test DC sessions are not supported")
 	}
-	if expectedAppID != 0 && apiID != expectedAppID {
-		return nil, fmt.Errorf("pyrogram session was created for api_id %d, but TG_APP_ID is %d", apiID, expectedAppID)
-	}
-
 	var key crypto.Key
 	copy(key[:], buf[6:6+256])
 	id := key.WithID().ID

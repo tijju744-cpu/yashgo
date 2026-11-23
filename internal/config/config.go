@@ -38,7 +38,11 @@ type Config struct {
 	BotSessionFile string
 	// AssistantSession is a Telethon-style string session for the account that
 	// joins voice chats. Optional when a session file already exists.
-	AssistantSession string
+	AssistantSession  string
+	DownloadsDir      string
+	AudioBitrate      int
+	SongDurationLimit time.Duration
+	EnableVPlay       bool
 
 	MongoURI      string
 	MongoDatabase string
@@ -69,6 +73,72 @@ type Config struct {
 	LogFile          string
 }
 
+func envInt64Aliases(fallback int64, keys ...string) int64 {
+	for _, key := range keys {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if err == nil {
+				return value
+			}
+		}
+	}
+	return fallback
+}
+
+func assistantSessionFromEnv() string {
+	values := []string{
+		os.Getenv("ASSISTANT_SESSION"),
+		os.Getenv("STRING_SESSION"),
+		os.Getenv("TG_SESSION"),
+	}
+	for i := 1; i <= 10; i++ {
+		values = append(values, os.Getenv(fmt.Sprintf("STRING%d", i)))
+	}
+	return firstNonEmpty(values...)
+}
+
+func envStringAliases(fallback string, keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	return fallback
+}
+
+func envIntAliases(fallback int, keys ...string) int {
+	for _, key := range keys {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			value, err := strconv.Atoi(raw)
+			if err == nil {
+				return value
+			}
+		}
+	}
+	return fallback
+}
+
+func envBoolAliases(fallback bool, keys ...string) bool {
+	for _, key := range keys {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			value, err := strconv.ParseBool(raw)
+			if err == nil {
+				return value
+			}
+		}
+	}
+	return fallback
+}
+
+func envIntListAliases(keys ...string) []int64 {
+	for _, key := range keys {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			return parseIntList(raw)
+		}
+	}
+	return nil
+}
+
 // Load reads .env (when present) and then the process environment.
 func Load() (*Config, error) {
 	if err := LoadEnvFile(".env"); err != nil {
@@ -76,28 +146,32 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		AppID:            envInt("TG_APP_ID", 0),
-		AppHash:          strings.TrimSpace(os.Getenv("TG_APP_HASH")),
-		BotToken:         strings.TrimSpace(os.Getenv("BOT_TOKEN")),
-		Phone:            strings.TrimSpace(os.Getenv("TG_PHONE")),
-		Password:         os.Getenv("TG_PASSWORD"),
-		AuthCode:         strings.TrimSpace(os.Getenv("TG_AUTH_CODE")),
-		SessionFile:      envString("SESSION_FILE", "session.json"),
-		BotSessionFile:   envString("BOT_SESSION_FILE", "bot-session.json"),
-		AssistantSession: firstNonEmpty(os.Getenv("ASSISTANT_SESSION"), os.Getenv("STRING_SESSION"), os.Getenv("TG_SESSION")),
-		MongoURI:         strings.TrimSpace(os.Getenv("MONGODB_URI")),
-		MongoDatabase:    envString("MONGODB_DB", "musicbot"),
-		Prefix:           envString("COMMAND_PREFIX", "/"),
-		OwnerID:          envInt64("OWNER_ID", 8488050150),
-		Admins:           envIntList("ADMINS"),
-		LogChat:          strings.TrimSpace(os.Getenv("LOG_CHAT")),
-		LofiURL:          envString("LOFI_URL", "https://www.youtube.com/@LofiGirl/live"),
-		OwnerURL:         strings.TrimSpace(os.Getenv("OWNER_URL")),
+		AppID:             envIntAliases(0, "API_ID", "TG_APP_ID"),
+		AppHash:           envStringAliases("", "API_HASH", "TG_APP_HASH"),
+		BotToken:          envStringAliases("", "TOKEN", "BOT_TOKEN"),
+		Phone:             strings.TrimSpace(os.Getenv("TG_PHONE")),
+		Password:          os.Getenv("TG_PASSWORD"),
+		AuthCode:          strings.TrimSpace(os.Getenv("TG_AUTH_CODE")),
+		SessionFile:       envString("SESSION_FILE", "session.json"),
+		BotSessionFile:    envString("BOT_SESSION_FILE", "bot-session.json"),
+		AssistantSession:  assistantSessionFromEnv(),
+		DownloadsDir:      envStringAliases("data/cache/downloads", "DOWNLOADS_DIR"),
+		AudioBitrate:      envIntAliases(128000, "AUDIO_BITRATE"),
+		SongDurationLimit: time.Duration(envIntAliases(3600, "SONG_DURATION_LIMIT")) * time.Second,
+		EnableVPlay:       envBoolAliases(false, "ENABLE_VPLAY"),
+		MongoURI:          envStringAliases("", "MONGO_URI", "MONGODB_URI"),
+		MongoDatabase:     envStringAliases("MusicBot", "DB_NAME", "MONGODB_DB"),
+		Prefix:            envString("COMMAND_PREFIX", "/"),
+		OwnerID:           envInt64Aliases(0, "OWNER_ID"),
+		Admins:            envIntListAliases("DEVS", "ADMINS"),
+		LogChat:           envStringAliases("", "LOGGER_ID", "LOG_CHAT"),
+		LofiURL:           envString("LOFI_URL", "https://www.youtube.com/@LofiGirl/live"),
+		OwnerURL:          strings.TrimSpace(os.Getenv("OWNER_URL")),
 		StartImages: envStringList("START_IMAGES", []string{
 			"https://files.catbox.moe/mwestf.jpg",
 			"https://files.catbox.moe/otm7gm.jpg",
 		}),
-		SupportURL:       strings.TrimSpace(os.Getenv("SUPPORT_URL")),
+		SupportURL:       envStringAliases("", "SUPPORT_GROUP", "SUPPORT_CHANNEL", "SUPPORT_URL"),
 		JoinChat:         envInt64("JOIN_CHAT", 0),
 		DataFile:         envString("DATA_FILE", "data/chats.json"),
 		DefaultVolume:    envInt("DEFAULT_VOLUME", defaultVolume),
@@ -122,6 +196,12 @@ func Load() (*Config, error) {
 	}
 	if cfg.MaxQueueSize <= 0 {
 		cfg.MaxQueueSize = defaultMaxQueue
+	}
+	if cfg.AudioBitrate < 16000 || cfg.AudioBitrate > 512000 {
+		cfg.AudioBitrate = 128000
+	}
+	if cfg.SongDurationLimit < 0 {
+		cfg.SongDurationLimit = 0
 	}
 	if cfg.SearchResults <= 0 || cfg.SearchResults > 25 {
 		cfg.SearchResults = defaultSearchCount
@@ -234,7 +314,11 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 }
 
 func envIntList(key string) []int64 {
-	raw := strings.TrimSpace(os.Getenv(key))
+	return parseIntList(os.Getenv(key))
+}
+
+func parseIntList(raw string) []int64 {
+	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}

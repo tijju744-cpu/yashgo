@@ -24,6 +24,18 @@ type AudioDownloader interface {
 	Download(ctx context.Context, webpageURL, outputPath string) error
 }
 
+type PrefetchAudioDownloader interface {
+	DownloadPrefetch(ctx context.Context, webpageURL, outputPath string) error
+}
+
+type TrackAudioDownloader interface {
+	DownloadTrack(ctx context.Context, track Track, outputPath string) error
+}
+
+type PrefetchTrackAudioDownloader interface {
+	DownloadTrackPrefetch(ctx context.Context, track Track, outputPath string) error
+}
+
 // DownloadCache stores complete audio files atomically and prevents duplicate
 // downloads. It never returns temporary or incomplete files.
 type DownloadCache struct {
@@ -40,10 +52,12 @@ type DownloadCache struct {
 }
 
 type downloadCall struct {
-	done   chan struct{}
-	path   string
-	err    error
-	cancel context.CancelFunc
+	done     chan struct{}
+	path     string
+	err      error
+	cancel   context.CancelFunc
+	waiters  int
+	prefetch bool
 }
 
 func NewDownloadCache(dir string, maxBytes int64, ttl time.Duration, downloader AudioDownloader) (*DownloadCache, error) {
@@ -93,16 +107,18 @@ func CacheKey(track Track) string {
 
 func (c *DownloadCache) Path(track Track) (string, bool) {
 	key := CacheKey(track)
-	path := filepath.Join(c.dir, key+".audio")
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pathLocked(key, filepath.Join(c.dir, key+".audio"))
+}
+
+func (c *DownloadCache) pathLocked(key, path string) (string, bool) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() < 1024 {
 		return "", false
 	}
 	if time.Since(info.ModTime()) > c.ttl {
-		c.mu.Lock()
-		active := c.active[key] > 0
-		c.mu.Unlock()
-		if !active {
+		if c.active[key] == 0 {
 			_ = os.Remove(path)
 		}
 		return "", false
@@ -111,12 +127,13 @@ func (c *DownloadCache) Path(track Track) (string, bool) {
 }
 
 func (c *DownloadCache) Acquire(track Track) (string, bool) {
-	path, ok := c.Path(track)
-	if !ok {
-		return "", false
-	}
 	key := CacheKey(track)
 	c.mu.Lock()
+	path, ok := c.pathLocked(key, filepath.Join(c.dir, key+".audio"))
+	if !ok {
+		c.mu.Unlock()
+		return "", false
+	}
 	c.active[key]++
 	c.mu.Unlock()
 	return path, true
@@ -136,6 +153,16 @@ func (c *DownloadCache) Release(track Track) {
 // Download returns a complete cache entry, coalescing concurrent callers for
 // the same track.
 func (c *DownloadCache) Download(ctx context.Context, track Track) (string, error) {
+	return c.download(ctx, track, false)
+}
+
+// Prefetch downloads a queued track at a lower bandwidth priority when
+// supported by the downloader, without delaying the current playback.
+func (c *DownloadCache) Prefetch(ctx context.Context, track Track) (string, error) {
+	return c.download(ctx, track, true)
+}
+
+func (c *DownloadCache) download(ctx context.Context, track Track, prefetch bool) (string, error) {
 	if track.Live {
 		return "", errors.New("live streams cannot be downloaded")
 	}
@@ -149,44 +176,59 @@ func (c *DownloadCache) Download(ctx context.Context, track Track) (string, erro
 	key := CacheKey(track)
 	c.mu.Lock()
 	if call := c.pending[key]; call != nil {
+		call.waiters++
 		c.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-call.done:
-			if call.err != nil {
-				return "", call.err
-			}
-			return call.path, nil
-		}
+		return c.waitForDownload(ctx, key, call)
 	}
-	call := &downloadCall{done: make(chan struct{})}
+	call := &downloadCall{done: make(chan struct{}), waiters: 1, prefetch: prefetch}
 	callCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	call.cancel = cancel
 	c.pending[key] = call
 	c.mu.Unlock()
 
 	go c.downloadOwner(callCtx, track, key, call)
+	return c.waitForDownload(ctx, key, call)
+}
+
+func (c *DownloadCache) waitForDownload(ctx context.Context, key string, call *downloadCall) (string, error) {
 	select {
 	case <-ctx.Done():
+		c.releaseWaiter(key, call)
 		return "", ctx.Err()
 	case <-call.done:
 		if call.err != nil {
+			c.releaseWaiter(key, call)
 			return "", call.err
 		}
+		c.releaseWaiter(key, call)
 		return call.path, nil
 	}
 }
 
-// Cancel aborts a pending download for one track.
-func (c *DownloadCache) Cancel(track Track) {
-	key := CacheKey(track)
+func (c *DownloadCache) releaseWaiter(key string, call *downloadCall) {
 	c.mu.Lock()
-	call := c.pending[key]
-	c.mu.Unlock()
-	if call != nil && call.cancel != nil {
+	if c.pending[key] == call && call.waiters > 0 {
+		call.waiters--
+	}
+	if c.pending[key] == call && call.waiters == 0 && call.cancel != nil {
 		call.cancel()
 	}
+	c.mu.Unlock()
+}
+
+// Invalidate removes a cache entry after its contents fail to decode.
+func (c *DownloadCache) Invalidate(track Track) error {
+	key := CacheKey(track)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active[key] > 0 {
+		return errors.New("cannot invalidate an acquired cache entry")
+	}
+	err := os.Remove(filepath.Join(c.dir, key+".audio"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 func (c *DownloadCache) downloadOwner(ctx context.Context, track Track, key string, call *downloadCall) {
@@ -210,7 +252,21 @@ func (c *DownloadCache) downloadOwner(ctx context.Context, track Track, key stri
 	_ = temp.Close()
 	_ = os.Remove(tempPath)
 
-	err = c.downloader.Download(ctx, track.URL, tempPath)
+	if call.prefetch {
+		if downloader, ok := c.downloader.(PrefetchTrackAudioDownloader); ok {
+			err = downloader.DownloadTrackPrefetch(ctx, track, tempPath)
+		} else if downloader, ok := c.downloader.(TrackAudioDownloader); ok {
+			err = downloader.DownloadTrack(ctx, track, tempPath)
+		} else if downloader, ok := c.downloader.(PrefetchAudioDownloader); ok {
+			err = downloader.DownloadPrefetch(ctx, track.URL, tempPath)
+		} else {
+			err = c.downloader.Download(ctx, track.URL, tempPath)
+		}
+	} else if downloader, ok := c.downloader.(TrackAudioDownloader); ok {
+		err = downloader.DownloadTrack(ctx, track, tempPath)
+	} else {
+		err = c.downloader.Download(ctx, track.URL, tempPath)
+	}
 	if err == nil {
 		info, statErr := os.Stat(tempPath)
 		if statErr != nil || info.IsDir() || info.Size() < 1024 {
@@ -218,15 +274,19 @@ func (c *DownloadCache) downloadOwner(ctx context.Context, track Track, key stri
 		}
 	}
 	if err == nil {
-		if _, ok := c.Path(track); ok {
+		c.mu.Lock()
+		if _, ok := c.pathLocked(key, path); ok {
 			_ = os.Remove(tempPath)
-			call.path, _ = c.Path(track)
+			call.path = path
 		} else {
 			err = os.Rename(tempPath, path)
 			if err == nil {
 				call.path = path
-				c.enforceLimit()
 			}
+		}
+		c.mu.Unlock()
+		if err == nil {
+			c.enforceLimit(key)
 		}
 	} else {
 		_ = os.Remove(tempPath)
@@ -238,10 +298,11 @@ func (c *DownloadCache) downloadOwner(ctx context.Context, track Track, key stri
 
 func (c *DownloadCache) finishCall(key string, call *downloadCall) {
 	c.mu.Lock()
-	callCopy := *call
-	_ = callCopy
 	if c.pending[key] == call {
 		delete(c.pending, key)
+	}
+	if call.cancel != nil {
+		call.cancel()
 	}
 	close(call.done)
 	c.mu.Unlock()
@@ -257,7 +318,10 @@ func (c *DownloadCache) cleanupIncomplete() {
 	}
 }
 
-func (c *DownloadCache) enforceLimit() {
+func (c *DownloadCache) enforceLimit(protectedKey string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
 		return
@@ -279,9 +343,7 @@ func (c *DownloadCache) enforceLimit() {
 			continue
 		}
 		key := entry.Name()[:len(entry.Name())-len(".audio")]
-		c.mu.Lock()
 		active := c.active[key] > 0
-		c.mu.Unlock()
 		items = append(items, item{filepath.Join(c.dir, entry.Name()), info.ModTime(), info.Size(), active})
 		total += info.Size()
 	}
@@ -299,7 +361,9 @@ func (c *DownloadCache) enforceLimit() {
 		if total <= c.maxBytes {
 			break
 		}
-		if item.active {
+		key := filepath.Base(item.path)
+		key = key[:len(key)-len(".audio")]
+		if item.active || key == protectedKey {
 			continue
 		}
 		if err := os.Remove(item.path); err == nil {

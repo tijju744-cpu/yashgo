@@ -17,9 +17,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +29,7 @@ import (
 
 // maxPlaylistTracks caps how many entries one playlist URL may add to a queue.
 const maxPlaylistTracks = 50
+const maxYTDLPOutputBytes = 32 << 20
 
 // Info is a resolved track.
 type Info struct {
@@ -191,6 +194,13 @@ func (c *Client) Resolve(ctx context.Context, target string, limit int) ([]Info,
 	if target == "" {
 		return nil, errors.New("empty query")
 	}
+	if isSpotifyTrackURL(target) {
+		query, err := spotifyTrackQuery(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		return c.Search(ctx, query, limit)
+	}
 	if isURL(target) {
 		return c.resolveURL(ctx, target)
 	}
@@ -242,6 +252,13 @@ func (c *Client) ResolveAndStream(ctx context.Context, target string) ([]Info, e
 	if target == "" {
 		return nil, errors.New("empty query")
 	}
+	if isSpotifyTrackURL(target) {
+		query, err := spotifyTrackQuery(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		target = query
+	}
 	if isURL(target) && isPlaylistURL(target) {
 		return c.resolveURL(ctx, target)
 	}
@@ -271,10 +288,64 @@ func (c *Client) ResolveAndStream(ctx context.Context, target string) ([]Info, e
 	return c.Resolve(ctx, originalTarget, 1)
 }
 
+func isSpotifyTrackURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
+		!strings.EqualFold(parsed.Hostname(), "open.spotify.com") {
+		return false
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "track" && parts[i+1] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func spotifyTrackQuery(ctx context.Context, trackURL string) (string, error) {
+	return spotifyTrackQueryWithClient(ctx, trackURL, &http.Client{Timeout: 5 * time.Second})
+}
+
+func spotifyTrackQueryWithClient(ctx context.Context, trackURL string, client *http.Client) (string, error) {
+	if !isSpotifyTrackURL(trackURL) {
+		return "", errors.New("yt-dlp: unsupported Spotify track URL")
+	}
+	requestURL := "https://open.spotify.com/oembed?url=" + url.QueryEscape(trackURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("Spotify metadata request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("Spotify metadata request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return "", fmt.Errorf("Spotify metadata request: unexpected status %s", resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("Spotify metadata response: %w", err)
+	}
+	var result struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return "", fmt.Errorf("Spotify metadata response: decode title: %w", err)
+	}
+	query := strings.TrimSpace(result.Title)
+	if query == "" {
+		return "", errors.New("Spotify metadata response: track title is empty")
+	}
+	return query, nil
+}
+
 func (c *Client) resolveURL(ctx context.Context, target string) ([]Info, error) {
 	out, err := c.run(ctx, c.withCookies(
 		"--no-warnings", "--ignore-config", "--no-progress",
 		"--socket-timeout", "15",
+		"--playlist-end", strconv.Itoa(maxPlaylistTracks),
 		"--dump-single-json", "--flat-playlist", "--", target,
 	)...)
 	if err != nil {
@@ -413,6 +484,16 @@ func (c *Client) InvalidateStreamURL(webpageURL string) {
 // caller owns the destination and should use a temporary file plus atomic
 // rename so incomplete downloads never become cache entries.
 func (c *Client) Download(ctx context.Context, webpageURL, outputPath string) error {
+	return c.download(ctx, webpageURL, outputPath, false)
+}
+
+// DownloadPrefetch limits background downloads so they are less likely to
+// compete with audio currently being streamed.
+func (c *Client) DownloadPrefetch(ctx context.Context, webpageURL, outputPath string) error {
+	return c.download(ctx, webpageURL, outputPath, true)
+}
+
+func (c *Client) download(ctx context.Context, webpageURL, outputPath string, prefetch bool) error {
 	webpageURL = strings.TrimSpace(webpageURL)
 	outputPath = strings.TrimSpace(outputPath)
 	if webpageURL == "" {
@@ -422,15 +503,7 @@ func (c *Client) Download(ctx context.Context, webpageURL, outputPath string) er
 		return errors.New("yt-dlp: empty download path")
 	}
 
-	args := []string{
-		"--no-warnings", "--ignore-config", "--no-progress",
-		"--socket-timeout", "15", "--retries", "2",
-		"--no-playlist", "--no-part",
-		"-f", "bestaudio[ext=m4a]/bestaudio/best",
-		"--continue", "-o", outputPath,
-		"--print", "after_move:filepath",
-		"--", webpageURL,
-	}
+	args := downloadArgs(webpageURL, outputPath, prefetch)
 	out, err := c.run(ctx, c.withCookies(args...)...)
 	if err != nil {
 		return err
@@ -455,6 +528,22 @@ func (c *Client) Download(ctx context.Context, webpageURL, outputPath string) er
 		return errors.New("yt-dlp: downloaded audio file is incomplete")
 	}
 	return nil
+}
+
+func downloadArgs(webpageURL, outputPath string, prefetch bool) []string {
+	args := []string{
+		"--no-warnings", "--ignore-config", "--no-progress",
+		"--socket-timeout", "15", "--retries", "2",
+		"--no-playlist", "--no-part",
+		"-f", "bestaudio[ext=m4a]/bestaudio/best",
+		"--continue", "-o", outputPath,
+		"--print", "after_move:filepath",
+		"--", webpageURL,
+	}
+	if prefetch {
+		args = append([]string{"--limit-rate", "256K"}, args...)
+	}
+	return args
 }
 
 // VideoStreamURL returns a direct video url for a Telegram call presentation.
@@ -584,9 +673,10 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, c.path, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedOutput{limit: maxYTDLPOutputBytes}
+	stderr := &limitedOutput{limit: 64 << 10, tail: true}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	if err := cmd.Run(); err != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -598,7 +688,43 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("yt-dlp: %s", msg)
 	}
+	if stdout.exceeded {
+		return nil, fmt.Errorf("yt-dlp: output exceeds %d MiB limit", maxYTDLPOutputBytes>>20)
+	}
 	return stdout.Bytes(), nil
+}
+
+type limitedOutput struct {
+	bytes.Buffer
+	limit    int
+	exceeded bool
+	tail     bool
+}
+
+func (b *limitedOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	if b.tail {
+		_, _ = b.Buffer.Write(p)
+		if b.Len() > b.limit {
+			trimmed := b.Bytes()[b.Len()-b.limit:]
+			kept := append([]byte(nil), trimmed...)
+			b.Reset()
+			_, _ = b.Buffer.Write(kept)
+		}
+		return n, nil
+	}
+	remaining := b.limit - b.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			_, _ = b.Buffer.Write(p[:remaining])
+			b.exceeded = true
+		} else {
+			_, _ = b.Buffer.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.exceeded = true
+	}
+	return n, nil
 }
 
 func decodeLines(out []byte, limit int) ([]Info, error) {

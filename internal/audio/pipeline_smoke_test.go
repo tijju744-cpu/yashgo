@@ -16,6 +16,16 @@ import (
 	"time"
 )
 
+func TestBuildArgsCanMuteAudio(t *testing.T) {
+	args := buildArgs("https://audio.example/stream", Options{Volume: 0})
+	for i := 0; i < len(args)-1; i++ {
+		if args[i] == "-af" && args[i+1] == "volume=0.00" {
+			return
+		}
+	}
+	t.Fatalf("ffmpeg args do not mute at volume zero: %v", args)
+}
+
 // TestPipelineSmoke checks that ffmpeg output is demuxed into 20 ms Opus
 // packets. It is skipped when ffmpeg is not available.
 func TestPipelineSmoke(t *testing.T) {

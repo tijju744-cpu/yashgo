@@ -8,10 +8,43 @@
 package telegram
 
 import (
+	"context"
 	"image"
 	"net/url"
 	"testing"
+	"time"
 )
+
+func TestLoadBestThumbnailReturnsBeforeSlowCandidates(t *testing.T) {
+	cover := image.NewRGBA(image.Rect(0, 0, 480, 360))
+	slowCanceled := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+
+	got, err := loadBestThumbnailFromURLs(ctx, []string{"fast", "slow"}, func(ctx context.Context, rawURL string) (image.Image, error) {
+		if rawURL == "fast" {
+			return cover, nil
+		}
+		<-ctx.Done()
+		close(slowCanceled)
+		return nil, ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != cover {
+		t.Fatal("fast thumbnail was not returned")
+	}
+	if elapsed := time.Since(started); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("thumbnail selection waited %s for the slow candidate", elapsed)
+	}
+	select {
+	case <-slowCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("slow thumbnail request was not canceled after a usable cover was found")
+	}
+}
 
 func TestPreferHigherResolutionThumbnail(t *testing.T) {
 	small := image.NewRGBA(image.Rect(0, 0, 120, 90))

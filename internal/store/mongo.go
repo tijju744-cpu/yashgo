@@ -31,8 +31,9 @@ type mongoStore struct {
 	client *mongo.Client
 	coll   *mongo.Collection
 
-	mu    sync.RWMutex
-	cache map[int64]Chat
+	writeMu sync.Mutex
+	mu      sync.RWMutex
+	cache   map[int64]Chat
 }
 
 func newMongoStore(uri, database string, log *slog.Logger) (*mongoStore, error) {
@@ -94,7 +95,7 @@ func (s *mongoStore) load(ctx context.Context, database string) error {
 func (s *mongoStore) Get(chatID int64) Chat {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cache[chatID]
+	return cloneChat(s.cache[chatID])
 }
 
 func (s *mongoStore) ChatIDs() []int64 {
@@ -114,6 +115,9 @@ func (s *mongoStore) RegisterChat(chatID int64) error {
 	if chatID == 0 {
 		return nil
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	s.mu.Lock()
 	if _, exists := s.cache[chatID]; exists {
 		s.mu.Unlock()
@@ -144,7 +148,10 @@ func (s *mongoStore) SudoIDs() []int64 {
 }
 
 func (s *mongoStore) SetSudoIDs(ids []int64) error {
-	copied := append([]int64(nil), ids...)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	copied := append([]int64{}, ids...)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, err := s.coll.UpdateOne(ctx,
@@ -164,14 +171,13 @@ func (s *mongoStore) SetSudoIDs(ids []int64) error {
 }
 
 func (s *mongoStore) Update(chatID int64, mutate func(*Chat)) error {
-	s.mu.Lock()
-	chat := s.cache[chatID]
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	s.mu.RLock()
+	chat := cloneChat(s.cache[chatID])
+	s.mu.RUnlock()
 	mutate(&chat)
-	if s.cache == nil {
-		s.cache = map[int64]Chat{}
-	}
-	s.cache[chatID] = chat
-	s.mu.Unlock()
 
 	fields, err := mongoChatUpdateFields(chat)
 	if err != nil {
@@ -188,6 +194,12 @@ func (s *mongoStore) Update(chatID int64, mutate func(*Chat)) error {
 	if err != nil {
 		return fmt.Errorf("mongo: save chat %d: %w", chatID, err)
 	}
+	s.mu.Lock()
+	if s.cache == nil {
+		s.cache = map[int64]Chat{}
+	}
+	s.cache[chatID] = cloneChat(chat)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -200,6 +212,15 @@ func mongoChatUpdateFields(chat Chat) (bson.M, error) {
 	if err := bson.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
+	fields["volume"] = chat.Volume
+	fields["volume_set"] = chat.VolumeSet
+	fields["voice_call_id"] = chat.VoiceCallID
+	fields["auth_users"] = append([]int64{}, chat.AuthUsers...)
+	fields["lang"] = chat.Lang
+	fields["loop"] = chat.Loop
+	fields["channel_play"] = chat.ChannelPlay
+	fields["filter"] = chat.Filter
+	fields["tracks_played"] = chat.TracksPlayed
 	fields["stay_247"] = chat.Stay247
 	fields["auto_play"] = chat.AutoPlay
 	fields["auto_play_pending"] = chat.AutoPlayPending
@@ -210,11 +231,8 @@ func mongoChatUpdateFields(chat Chat) (bson.M, error) {
 }
 
 func (s *mongoStore) IncPlayed(chatID int64) {
-	s.mu.Lock()
-	chat := s.cache[chatID]
-	chat.TracksPlayed++
-	s.cache[chatID] = chat
-	s.mu.Unlock()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -224,9 +242,17 @@ func (s *mongoStore) IncPlayed(chatID int64) {
 		bson.M{"$inc": bson.M{"tracks_played": 1}},
 		options.Update().SetUpsert(true),
 	)
-	if err != nil && s.log != nil {
-		s.log.Warn("could not persist play counter", "chat", chatID, "err", err)
+	if err != nil {
+		if s.log != nil {
+			s.log.Warn("could not persist play counter", "chat", chatID, "err", err)
+		}
+		return
 	}
+	s.mu.Lock()
+	chat := s.cache[chatID]
+	chat.TracksPlayed++
+	s.cache[chatID] = chat
+	s.mu.Unlock()
 }
 
 func (s *mongoStore) Close(ctx context.Context) error {

@@ -40,6 +40,25 @@ type botAPISender struct {
 	client *http.Client
 }
 
+type redactedError struct {
+	message string
+	cause   error
+}
+
+func (e *redactedError) Error() string { return e.message }
+func (e *redactedError) Unwrap() error { return e.cause }
+
+func redactBotToken(err error, token string) error {
+	if err == nil || token == "" {
+		return err
+	}
+	message := strings.ReplaceAll(err.Error(), token, "[REDACTED]")
+	if message == err.Error() {
+		return err
+	}
+	return &redactedError{message: message, cause: err}
+}
+
 func newBotAPISender(token string, log *slog.Logger) *botAPISender {
 	if strings.TrimSpace(token) == "" {
 		return nil
@@ -130,8 +149,13 @@ func (s *botAPISender) sendPhotoURL(ctx context.Context, chatID int64, photoURL,
 }
 
 func (s *botAPISender) sendPhoto(ctx context.Context, chatID int64, photo []byte, caption string, markup any) error {
+	_, err := s.sendPhotoWithID(ctx, chatID, photo, caption, markup)
+	return err
+}
+
+func (s *botAPISender) sendPhotoWithID(ctx context.Context, chatID int64, photo []byte, caption string, markup any) (int, error) {
 	if s == nil || chatID == 0 || len(photo) == 0 {
-		return errors.New("bot api: no token, chat id or photo")
+		return 0, errors.New("bot api: no token, chat id or photo")
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -142,35 +166,108 @@ func (s *botAPISender) sendPhoto(ctx context.Context, chatID int64, photo []byte
 	if markup != nil {
 		encoded, err := json.Marshal(markup)
 		if err != nil {
-			return fmt.Errorf("bot api: encode photo markup: %w", err)
+			return 0, fmt.Errorf("bot api: encode photo markup: %w", err)
 		}
 		fields["reply_markup"] = string(encoded)
 	}
 	for name, value := range fields {
 		if err := writer.WriteField(name, value); err != nil {
-			return fmt.Errorf("bot api: write photo field %s: %w", name, err)
+			return 0, fmt.Errorf("bot api: write photo field %s: %w", name, err)
 		}
 	}
 	part, err := writer.CreateFormFile("photo", "now-playing.jpg")
 	if err != nil {
-		return fmt.Errorf("bot api: create photo upload: %w", err)
+		return 0, fmt.Errorf("bot api: create photo upload: %w", err)
 	}
 	if _, err := part.Write(photo); err != nil {
-		return fmt.Errorf("bot api: write photo upload: %w", err)
+		return 0, fmt.Errorf("bot api: write photo upload: %w", err)
 	}
 	if err := writer.Close(); err != nil {
-		return fmt.Errorf("bot api: finish photo upload: %w", err)
+		return 0, fmt.Errorf("bot api: finish photo upload: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		"https://api.telegram.org/bot"+s.token+"/sendPhoto", &body)
 	if err != nil {
-		return err
+		return 0, redactBotToken(err, s.token)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return err
+		return 0, redactBotToken(err, s.token)
+	}
+	defer resp.Body.Close()
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      struct {
+			MessageID int `json:"message_id"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return 0, err
+	}
+	if !result.OK {
+		return 0, fmt.Errorf("bot api: %s (status %d)", result.Description, resp.StatusCode)
+	}
+	if result.Result.MessageID == 0 {
+		return 0, errors.New("bot api: sendPhoto returned no message id")
+	}
+	return result.Result.MessageID, nil
+}
+
+func (s *botAPISender) editPhoto(ctx context.Context, chatID int64, messageID int, photo []byte, caption string, markup any) error {
+	if s == nil || chatID == 0 || messageID == 0 || len(photo) == 0 {
+		return errors.New("bot api: no token, chat id, message id or photo")
+	}
+	media, err := json.Marshal(map[string]string{
+		"type":    "photo",
+		"media":   "attach://photo",
+		"caption": caption,
+	})
+	if err != nil {
+		return fmt.Errorf("bot api: encode edited photo: %w", err)
+	}
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	fields := map[string]string{
+		"chat_id":    strconv.FormatInt(chatID, 10),
+		"message_id": strconv.Itoa(messageID),
+		"media":      string(media),
+	}
+	if markup != nil {
+		encoded, err := json.Marshal(markup)
+		if err != nil {
+			return fmt.Errorf("bot api: encode edited photo markup: %w", err)
+		}
+		fields["reply_markup"] = string(encoded)
+	}
+	for name, value := range fields {
+		if err := writer.WriteField(name, value); err != nil {
+			return fmt.Errorf("bot api: write edited photo field %s: %w", name, err)
+		}
+	}
+	part, err := writer.CreateFormFile("photo", "now-playing.jpg")
+	if err != nil {
+		return fmt.Errorf("bot api: create edited photo upload: %w", err)
+	}
+	if _, err := part.Write(photo); err != nil {
+		return fmt.Errorf("bot api: write edited photo upload: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("bot api: finish edited photo upload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"https://api.telegram.org/bot"+s.token+"/editMessageMedia", &body)
+	if err != nil {
+		return redactBotToken(err, s.token)
+	}
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return redactBotToken(err, s.token)
 	}
 	defer resp.Body.Close()
 	var result struct {
@@ -181,7 +278,7 @@ func (s *botAPISender) sendPhoto(ctx context.Context, chatID int64, photo []byte
 		return err
 	}
 	if !result.OK {
-		return fmt.Errorf("bot api: %s (status %d)", result.Description, resp.StatusCode)
+		return ignoreUnmodified(fmt.Errorf("bot api: %s (status %d)", result.Description, resp.StatusCode))
 	}
 	return nil
 }
@@ -333,12 +430,12 @@ func (s *botAPISender) call(ctx context.Context, method string, payload map[stri
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		"https://api.telegram.org/bot"+s.token+"/"+method, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redactBotToken(err, s.token)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return err
+		return redactBotToken(err, s.token)
 	}
 	defer resp.Body.Close()
 	var result struct {
@@ -399,13 +496,13 @@ func (s *logAPISender) Send(ctx context.Context, text string) {
 		req, err := http.NewRequestWithContext(sendCtx, http.MethodPost,
 			"https://api.telegram.org/bot"+s.token+"/sendMessage", bytes.NewReader(payload))
 		if err != nil {
-			s.log.Warn("could not build audit request", "err", err)
+			s.log.Warn("could not build audit request", "err", redactBotToken(err, s.token))
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := s.client.Do(req)
 		if err != nil {
-			s.log.Warn("could not send audit log", "err", err)
+			s.log.Warn("could not send audit log", "err", redactBotToken(err, s.token))
 			return
 		}
 		defer resp.Body.Close()

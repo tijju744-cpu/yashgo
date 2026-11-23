@@ -475,8 +475,60 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 	}
 
 	peer := b.callbackPeer(q)
+	if data == autoplayToggleCallback {
+		b.handleAutoplayCallback(ctx, q, peer, answer)
+		return nil
+	}
 	if strings.HasPrefix(data, "mood:") {
 		b.handleMoodCallback(ctx, e, q, peer, data, answer)
+		return nil
+	}
+	if strings.HasPrefix(data, "queue:close:") {
+		if !b.spam.allowCallback(q.UserID, data) {
+			answer("Please wait a moment")
+			return nil
+		}
+		if peer == nil {
+			answer("Could not find this chat")
+			return nil
+		}
+		position, err := strconv.Atoi(strings.TrimPrefix(data, "queue:close:"))
+		if err != nil {
+			answer("Could not remove this track")
+			return nil
+		}
+		chatID := chatIDOf(q.Peer)
+		player := b.manager.Get(chatID)
+		if player == nil || player.Closed() {
+			answer("Nothing is queued")
+			return nil
+		}
+		c := &cmdCtx{
+			ctx: ctx, peer: peer, userID: q.UserID, chatID: chatID,
+			msg: &tg.Message{PeerID: q.Peer},
+		}
+		if !b.isAdmin(c) {
+			answer("Only chat admins can remove queued tracks")
+			return nil
+		}
+		state, hasQueueCard := b.queuedCard(chatID, q.MsgID)
+		removed := 0
+		if hasQueueCard {
+			urls := make([]string, 0, len(state.tracks))
+			for _, track := range state.tracks {
+				urls = append(urls, track.URL)
+			}
+			removed = player.RemoveQueuedURLs(urls)
+		} else if _, err := player.RemoveAt(position); err == nil {
+			removed = 1
+		}
+		b.forgetQueueCard(chatID, q.MsgID)
+		b.deleteBotMessage(ctx, peer, q.MsgID)
+		if removed == 0 {
+			answer("That track is no longer queued")
+			return nil
+		}
+		answer("Removed from queue")
 		return nil
 	}
 	if strings.HasPrefix(data, "queue:play:") {
@@ -499,12 +551,31 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			answer("Nothing is queued")
 			return nil
 		}
+		state, hasQueueCard := b.queuedCard(chatID, q.MsgID)
+		if hasQueueCard && len(state.tracks) > 0 {
+			if current, ok := player.Current(); ok && current.URL == state.tracks[0].URL {
+				answer("This track is already playing")
+				return nil
+			}
+			queuePosition, ok := player.QueuePositionByURL(state.tracks[0].URL)
+			if !ok {
+				answer("This track is no longer queued")
+				return nil
+			}
+			position = queuePosition
+		}
 		c := &cmdCtx{
 			ctx: ctx, peer: peer, userID: q.UserID, chatID: chatID,
 			msg: &tg.Message{PeerID: q.Peer},
 		}
-		if !b.isAdmin(c) {
-			answer("Only chat admins can play queued tracks")
+		isAdmin, err := b.isGroupAdmin(c)
+		if err != nil {
+			b.log.Warn("could not verify group admin for queued play", "chat", chatID, "user", q.UserID, "err", err)
+			answer("Could not verify group admin status")
+			return nil
+		}
+		if !isAdmin {
+			answer("Only group admins can play queued tracks")
 			return nil
 		}
 		if _, ok := player.Current(); ok {
@@ -516,15 +587,22 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 				answer("Could not play this track")
 			} else {
 				answer("Playing now")
-				b.deleteBotMessage(ctx, peer, q.MsgID)
+				if !hasQueueCard {
+					b.deleteBotMessage(ctx, peer, q.MsgID)
+				}
 			}
 		} else if player.QueueLength() > 0 {
 			if position > 0 {
-				_ = player.Move(position, 0)
+				if err := player.Move(position, 0); err != nil {
+					answer("Could not move this track")
+					return nil
+				}
 			}
 			player.Wake()
 			answer("Playback started")
-			b.deleteBotMessage(ctx, peer, q.MsgID)
+			if !hasQueueCard {
+				b.deleteBotMessage(ctx, peer, q.MsgID)
+			}
 		} else {
 			answer("Queue is empty")
 		}
@@ -602,6 +680,20 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			answer("Nothing is queued")
 			return nil
 		}
+		c := &cmdCtx{
+			ctx: ctx, peer: peer, userID: q.UserID, chatID: chatID,
+			msg: &tg.Message{PeerID: q.Peer},
+		}
+		isAdmin, err := b.isGroupAdmin(c)
+		if err != nil {
+			b.log.Warn("could not verify group admin for queued play", "chat", chatID, "user", q.UserID, "err", err)
+			answer("Could not verify group admin status")
+			return nil
+		}
+		if !isAdmin {
+			answer("Only group admins can play queued tracks")
+			return nil
+		}
 		if _, ok := player.Current(); ok {
 			if _, err := player.Skip(1); err != nil {
 				answer("Could not play queue now")
@@ -667,8 +759,14 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			userName: name,
 			chatID:   chatID,
 		}
-		if !b.isAdmin(c) {
-			answer("Only chat admins can control playback")
+		isAdmin, err := b.isGroupAdmin(c)
+		if err != nil {
+			b.log.Warn("could not verify group admin for playback control", "chat", chatID, "user", q.UserID, "err", err)
+			answer("Could not verify group admin status")
+			return nil
+		}
+		if !isAdmin {
+			answer("Only group admins can control playback")
 			return nil
 		}
 		switch data {
