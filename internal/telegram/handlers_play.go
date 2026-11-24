@@ -247,8 +247,8 @@ func (b *Bot) sendQueuedCard(c *cmdCtx, tracks []music.Track, position int, text
 func queuedCardMarkup(position int) map[string]any {
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{{
-			{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": fmt.Sprintf("queue:play:%d", position)},
-			{"text": "✖️ ᴄ𝗅𝗈𝘀𝗲", "callback_data": fmt.Sprintf("queue:close:%d", position)},
+			{"text": queuePlayButtonText, "callback_data": fmt.Sprintf("queue:play:%d", position)},
+			{"text": closeButtonText, "callback_data": fmt.Sprintf("queue:close:%d", position)},
 		}},
 	}
 }

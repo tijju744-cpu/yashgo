@@ -57,9 +57,13 @@ func TestStartMarkupMatchesWelcomeButtons(t *testing.T) {
 		t.Fatalf("start keyboard shape = %#v", keyboard)
 	}
 	if keyboard[0][0]["url"] != "https://t.me/musicbot?startgroup=true" ||
+		keyboard[0][0]["text"] != addGroupButtonText ||
 		keyboard[1][0]["url"] != "https://t.me/owner" ||
+		keyboard[1][0]["text"] != ownerButtonText ||
 		keyboard[1][1]["url"] != "https://t.me/support" ||
-		keyboard[2][0]["callback_data"] != "help" {
+		keyboard[1][1]["text"] != supportButtonText ||
+		keyboard[2][0]["callback_data"] != "help" ||
+		keyboard[2][0]["text"] != helpButtonText {
 		t.Errorf("start keyboard buttons = %#v", keyboard)
 	}
 }

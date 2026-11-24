@@ -148,9 +148,9 @@ func autoplayMarkup(enabled bool) tg.ReplyMarkupClass {
 
 func autoplayButtonText(enabled bool) string {
 	if enabled {
-		return "Autoplay: ON | ✅"
+		return "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐍 ✅"
 	}
-	return "Autoplay: OFF | ❌"
+	return "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐅𝐅 ❌"
 }
 
 func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {

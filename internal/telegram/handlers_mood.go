@@ -34,13 +34,13 @@ type moodOption struct {
 }
 
 var moodOptions = []moodOption{
-	{key: "sad", label: "🥀 Sad", query: "Hindi sad heartbreak songs playlist"},
-	{key: "happy", label: "☀️ Happy", query: "Hindi happy feel good Bollywood songs playlist"},
-	{key: "study", label: "📚 Study", query: "Hindi instrumental study focus music playlist"},
-	{key: "party", label: "🎉 Party", query: "Hindi Bollywood party dance songs playlist"},
-	{key: "sleep", label: "🌙 Sleep", query: "Hindi relaxing sleep instrumental music playlist"},
-	{key: "workout", label: "💪 Workout", query: "Hindi Bollywood workout motivation songs playlist"},
-	{key: "focus", label: "🎯 Focus", query: "Hindi focus concentration instrumental music playlist"},
+	{key: "sad", label: "🥀 𝐒𝐀𝐃", query: "Hindi sad heartbreak songs playlist"},
+	{key: "happy", label: "☀️ 𝐇𝐀𝐏𝐏𝐘", query: "Hindi happy feel good Bollywood songs playlist"},
+	{key: "study", label: "📚 𝐒𝐓𝐔𝐃𝐘", query: "Hindi instrumental study focus music playlist"},
+	{key: "party", label: "🎉 𝐏𝐀𝐑𝐓𝐘", query: "Hindi Bollywood party dance songs playlist"},
+	{key: "sleep", label: "🌙 𝐒𝐋𝐄𝐄𝐏", query: "Hindi relaxing sleep instrumental music playlist"},
+	{key: "workout", label: "💪 𝐖𝐎𝐑𝐊𝐎𝐔𝐓", query: "Hindi Bollywood workout motivation songs playlist"},
+	{key: "focus", label: "🎯 𝐅𝐎𝐂𝐔𝐒", query: "Hindi focus concentration instrumental music playlist"},
 }
 
 func (b *Bot) cmdMood(c *cmdCtx, args string) {
@@ -85,7 +85,7 @@ func (b *Bot) moodMarkupJSON() map[string]any {
 			{{"text": moodOptions[2].label, "callback_data": "mood:" + moodOptions[2].key}, {"text": moodOptions[3].label, "callback_data": "mood:" + moodOptions[3].key}},
 			{{"text": moodOptions[4].label, "callback_data": "mood:" + moodOptions[4].key}, {"text": moodOptions[5].label, "callback_data": "mood:" + moodOptions[5].key}},
 			{{"text": moodOptions[6].label, "callback_data": "mood:" + moodOptions[6].key}},
-			{{"text": "『 ꜱᴜᴘᴘᴏʀᴛ 』", "url": support}},
+			{{"text": supportButtonText, "url": support}},
 		},
 	}
 }
@@ -96,7 +96,7 @@ func (b *Bot) moodMarkup() tg.ReplyMarkupClass {
 		{Buttons: []tg.KeyboardInlineButton{moodButton(moodOptions[2]), moodButton(moodOptions[3])}},
 		{Buttons: []tg.KeyboardInlineButton{moodButton(moodOptions[4]), moodButton(moodOptions[5])}},
 		{Buttons: []tg.KeyboardInlineButton{moodButton(moodOptions[6])}},
-		{Buttons: []tg.KeyboardInlineButton{{Text: "『 ꜱᴜᴘᴘᴏʀᴛ 』", Type: &tg.InlineButtonTypeURL{URL: b.moodSupportURL()}}}},
+		{Buttons: []tg.KeyboardInlineButton{{Text: supportButtonText, Type: &tg.InlineButtonTypeURL{URL: b.moodSupportURL()}}}},
 	}
 	return &tg.ReplyInlineMarkup{Rows: rows}
 }

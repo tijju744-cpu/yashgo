@@ -211,12 +211,12 @@ func (b *Bot) startMarkupJSON() map[string]any {
 	addURL, owner, support := b.startLinks()
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{
-			{{"text": "『 ADD ME TO YOUR GROUP 』", "url": addURL}},
+			{{"text": addGroupButtonText, "url": addURL}},
 			{
-				{"text": "『 OWNER 』", "url": owner},
-				{"text": "『 SUPPORT 』", "url": support},
+				{"text": ownerButtonText, "url": owner},
+				{"text": supportButtonText, "url": support},
 			},
-			{{"text": "『 HELP & COMMANDS 』", "callback_data": "help"}},
+			{{"text": helpButtonText, "callback_data": "help"}},
 		},
 	}
 }
@@ -271,14 +271,14 @@ func (b *Bot) startMarkup() tg.ReplyMarkupClass {
 	addURL, owner, support := b.startLinks()
 	rows := []tg.KeyboardInlineButtonRow{
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "『 ADD ME TO YOUR GROUP 』", Type: &tg.InlineButtonTypeURL{URL: addURL}},
+			{Text: addGroupButtonText, Type: &tg.InlineButtonTypeURL{URL: addURL}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "『 OWNER 』", Type: &tg.InlineButtonTypeURL{URL: owner}},
-			{Text: "『 SUPPORT 』", Type: &tg.InlineButtonTypeURL{URL: support}},
+			{Text: ownerButtonText, Type: &tg.InlineButtonTypeURL{URL: owner}},
+			{Text: supportButtonText, Type: &tg.InlineButtonTypeURL{URL: support}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "『 HELP & COMMANDS 』", Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
+			{Text: helpButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
 		}},
 	}
 	return &tg.ReplyInlineMarkup{Rows: rows}
@@ -298,16 +298,21 @@ func (b *Bot) ownerFallbackURL() string {
 }
 
 const (
-	adminButtonText   = "• ᴀᴅᴍɪɴ •"
-	authButtonText    = "• ᴀᴜᴛʜ •"
-	langButtonText    = "• ʟᴀɴɢ •"
-	audioButtonText   = "• ᴀᴜᴅɪᴏ •"
-	voiceButtonText   = "• ᴠᴏɪᴄᴇ •"
-	generalButtonText = "• ɢᴇɴᴇʀᴀʟ •"
-	playButtonText    = "• ᴘʟᴀʏ •"
-	queueButtonText   = "• ǫᴜᴇᴜᴇ •"
-	backButtonText    = "• ʙᴀᴄᴋ •"
-	closeButtonText   = "• ᴄʟᴏꜱᴇ •"
+	addGroupButtonText  = "➕ 𝐀𝐃𝐃 𝐌𝐄 𝐓𝐎 𝐘𝐎𝐔𝐑 𝐆𝐑𝐎𝐔𝐏"
+	ownerButtonText     = "👑 𝐎𝐖𝐍𝐄𝐑"
+	supportButtonText   = "🆘 𝐒𝐔𝐏𝐏𝐎𝐑𝐓"
+	helpButtonText      = "❔ 𝐇𝐄𝐋𝐏 & 𝐂𝐎𝐌𝐌𝐀𝐍𝐃𝐒"
+	adminButtonText     = "🛠 𝐀𝐃𝐌𝐈𝐍"
+	authButtonText      = "🔐 𝐀𝐔𝐓𝐇"
+	langButtonText      = "🌐 𝐋𝐀𝐍𝐆"
+	audioButtonText     = "🎧 𝐀𝐔𝐃𝐈𝐎"
+	voiceButtonText     = "🎙 𝐕𝐎𝐈𝐂𝐄"
+	generalButtonText   = "ℹ️ 𝐆𝐄𝐍𝐄𝐑𝐀𝐋"
+	playButtonText      = "♬ 𝐏𝐋𝐀𝐘"
+	queueButtonText     = "📜 𝐐𝐔𝐄𝐔𝐄"
+	queuePlayButtonText = "▶️ 𝐏𝐋𝐀𝐘 𝐍𝐎𝐖"
+	backButtonText      = "◀️ 𝐁𝐀𝐂𝐊"
+	closeButtonText     = "✖️ 𝐂𝐋𝐎𝐒𝐄"
 )
 
 // helpMarkup is the keyboard under the help card: a grid of command categories.
@@ -328,7 +333,7 @@ func (b *Bot) helpMarkup() tg.ReplyMarkupClass {
 			{Text: voiceButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("voice")}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "• ᴏᴡɴᴇʀ •", Type: &tg.InlineButtonTypeCallback{Data: []byte("owner")}},
+			{Text: ownerButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("owner")}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
 			{Text: backButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("start")}},
@@ -363,7 +368,7 @@ func (b *Bot) helpMarkupJSON() map[string]any {
 			{"text": audioButtonText, "callback_data": "audio"},
 			{"text": voiceButtonText, "callback_data": "voice"},
 		},
-		{{"text": "• ᴏᴡɴᴇʀ •", "callback_data": "owner"}},
+		{{"text": ownerButtonText, "callback_data": "owner"}},
 		{{"text": backButtonText, "callback_data": "start"}},
 	}}
 }

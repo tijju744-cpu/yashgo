@@ -205,7 +205,7 @@ func (b *Bot) pingMarkupJSON() map[string]any {
 	_, _, support := b.startLinks()
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{
-			{{"text": "『 ꜱᴜᴘᴘᴏʀᴛ 』", "url": support}},
+			{{"text": supportButtonText, "url": support}},
 		},
 	}
 }
@@ -214,7 +214,7 @@ func (b *Bot) pingMarkup() tg.ReplyMarkupClass {
 	_, _, support := b.startLinks()
 	return &tg.ReplyInlineMarkup{Rows: []tg.KeyboardInlineButtonRow{
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: "『 ꜱᴜᴘᴘᴏʀᴛ 』", Type: &tg.InlineButtonTypeURL{URL: support}},
+			{Text: supportButtonText, Type: &tg.InlineButtonTypeURL{URL: support}},
 		}},
 	}}
 }

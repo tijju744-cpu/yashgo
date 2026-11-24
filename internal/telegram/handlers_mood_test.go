@@ -69,6 +69,9 @@ func TestMoodMarkupHasMoodButtonsAndSupportLink(t *testing.T) {
 			}
 			if button["url"] == "https://t.me/supportgroup" {
 				supportFound = true
+				if button["text"] != supportButtonText {
+					t.Errorf("support button text = %v, want %q", button["text"], supportButtonText)
+				}
 			}
 		}
 	}

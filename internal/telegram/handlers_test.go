@@ -75,7 +75,7 @@ func TestPingMarkupIncludesConfiguredSupportButton(t *testing.T) {
 		t.Fatalf("ping keyboard = %#v, want one button row", markup)
 	}
 	button := markup[0][0]
-	if button["text"] != "『 ꜱᴜᴘᴘᴏʀᴛ 』" || button["url"] != "https://t.me/supportgroup" {
+	if button["text"] != supportButtonText || button["url"] != "https://t.me/supportgroup" {
 		t.Fatalf("support button = %#v", button)
 	}
 }
@@ -89,8 +89,14 @@ func TestQueuedCardCallbacksTrackPlayAndCloseActions(t *testing.T) {
 	if got := keyboard[0][0]["callback_data"]; got != "queue:play:3" {
 		t.Errorf("play callback = %v, want queue:play:3", got)
 	}
+	if got := keyboard[0][0]["text"]; got != queuePlayButtonText {
+		t.Errorf("play button text = %v, want %q", got, queuePlayButtonText)
+	}
 	if got := keyboard[0][1]["callback_data"]; got != "queue:close:3" {
 		t.Errorf("close callback = %v, want queue:close:3", got)
+	}
+	if got := keyboard[0][1]["text"]; got != closeButtonText {
+		t.Errorf("close button text = %v, want %q", got, closeButtonText)
 	}
 }
 

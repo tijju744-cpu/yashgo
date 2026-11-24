@@ -38,6 +38,26 @@ func TestRenderNowPlayingCardWithoutThumbnail(t *testing.T) {
 	}
 }
 
+func TestNowPlayingInlineButtonsHaveActionLabels(t *testing.T) {
+	keyboard, ok := nowPlayingMarkupJSON()["inline_keyboard"].([][]map[string]string)
+	if !ok || len(keyboard) != 1 || len(keyboard[0]) != 3 {
+		t.Fatalf("now-playing keyboard = %#v", nowPlayingMarkupJSON()["inline_keyboard"])
+	}
+	want := []struct {
+		text     string
+		callback string
+	}{
+		{"⏯ 𝐏𝐀𝐔𝐒𝐄 / 𝐑𝐄𝐒𝐔𝐌𝐄", "np:toggle"},
+		{"➕ 𝐐𝐔𝐄𝐔𝐄", "np:queue"},
+		{"⏭ 𝐒𝐊𝐈𝐏", "np:skip"},
+	}
+	for i, button := range keyboard[0] {
+		if button["text"] != want[i].text || button["callback_data"] != want[i].callback {
+			t.Errorf("now-playing button %d = %#v, want text %q and callback %q", i, button, want[i].text, want[i].callback)
+		}
+	}
+}
+
 func TestRenderNowPlayingUsesRelatedArtworkOnSideCards(t *testing.T) {
 	cover := image.NewRGBA(image.Rect(0, 0, 32, 32))
 	relatedCover := image.NewRGBA(image.Rect(0, 0, 32, 32))

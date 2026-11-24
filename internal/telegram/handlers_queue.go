@@ -74,8 +74,8 @@ func (b *Bot) sendQueueCard(c *cmdCtx, text string) {
 	markup := map[string]any{
 		"inline_keyboard": [][]map[string]any{
 			{
-				{"text": "▶️ ᴘʟᴀʏ ɴᴏᴡ", "callback_data": "queue:play"},
-				{"text": "✖️ ᴄᴏsᴇ", "callback_data": "close"},
+				{"text": queuePlayButtonText, "callback_data": "queue:play"},
+				{"text": closeButtonText, "callback_data": "close"},
 			},
 		},
 	}

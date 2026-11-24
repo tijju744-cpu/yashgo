@@ -46,8 +46,8 @@ func TestAutoplayControlButtonShowsStateAndToggleAction(t *testing.T) {
 		enabled bool
 		text    string
 	}{
-		{enabled: false, text: "Autoplay: OFF | ❌"},
-		{enabled: true, text: "Autoplay: ON | ✅"},
+		{enabled: false, text: "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐅𝐅 ❌"},
+		{enabled: true, text: "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐍 ✅"},
 	} {
 		markup, ok := autoplayMarkupJSON(test.enabled)["inline_keyboard"].([][]map[string]any)
 		if !ok || len(markup) != 1 || len(markup[0]) != 1 {

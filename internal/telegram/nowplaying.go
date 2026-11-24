@@ -756,9 +756,9 @@ func nowPlayingCaption(track music.Track) string {
 func nowPlayingMarkupJSON() map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]string{
 		{
-			{"text": "⏸", "callback_data": "np:toggle"},
-			{"text": "＋", "callback_data": "np:queue"},
-			{"text": "⏭", "callback_data": "np:skip"},
+			{"text": "⏯ 𝐏𝐀𝐔𝐒𝐄 / 𝐑𝐄𝐒𝐔𝐌𝐄", "callback_data": "np:toggle"},
+			{"text": "➕ 𝐐𝐔𝐄𝐔𝐄", "callback_data": "np:queue"},
+			{"text": "⏭ 𝐒𝐊𝐈𝐏", "callback_data": "np:skip"},
 		},
 	}}
 }
