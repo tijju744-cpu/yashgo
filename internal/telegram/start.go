@@ -223,11 +223,15 @@ func (b *Bot) startMarkupJSON() map[string]any {
 
 func (b *Bot) botDisplayName() string {
 	if self := b.commandSelf(); self != nil {
+		if self.FirstName != "" {
+			name := strings.TrimSpace(self.FirstName)
+			if self.LastName != "" {
+				name = strings.TrimSpace(name + " " + strings.TrimSpace(self.LastName))
+			}
+			return name
+		}
 		if self.Username != "" {
 			return "@" + self.Username
-		}
-		if self.FirstName != "" {
-			return self.FirstName
 		}
 	}
 	return "music bot"
@@ -243,7 +247,14 @@ func displayName(name string) string {
 
 // startLinks returns the three button targets.
 func (b *Bot) startLinks() (addURL, owner, support string) {
-	addURL = "https://t.me/" + strings.TrimPrefix(b.botDisplayName(), "@") + "?startgroup=true"
+	username := ""
+	if self := b.commandSelf(); self != nil {
+		username = strings.TrimPrefix(strings.TrimSpace(self.Username), "@")
+	}
+	if username == "" {
+		username = strings.TrimPrefix(strings.TrimSpace(b.botDisplayName()), "@")
+	}
+	addURL = "https://t.me/" + username + "?startgroup=true"
 	owner = strings.TrimSpace(b.cfg.OwnerURL)
 	if owner == "" {
 		owner = b.ownerFallbackURL()

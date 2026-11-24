@@ -9,7 +9,7 @@ import (
 )
 
 func TestStartRichMessageMatchesWelcomeLayoutAndIncludesPhoto(t *testing.T) {
-	bot := &Bot{selfBot: &tg.User{Username: "music<&"}}
+	bot := &Bot{selfBot: &tg.User{FirstName: "Music", LastName: "Bot", Username: "music<&"}}
 	photoURL := "https://images.example/start.jpg?x=1&y=2"
 	richMessage := bot.startRichMessage("<Alice & Bob>", photoURL)
 	text, ok := richMessage["html"].(string)
@@ -20,7 +20,7 @@ func TestStartRichMessageMatchesWelcomeLayoutAndIncludesPhoto(t *testing.T) {
 	for _, want := range []string{
 		"<h2><b>Hey <i><b>&lt;Alice &amp; Bob&gt;</b></i> 🪶</b></h2>",
 		`<table bordered compact>`,
-		`<tr><td align="center"><b>This is @music&lt;&amp;. A music player bot with some awesome and useful features. Click on the help button for more info.</b></td></tr>`,
+		`<tr><td align="center"><b>This is Music Bot. A music player bot with some awesome and useful features. Click on the help button for more info.</b></td></tr>`,
 		`<img src="tg://photo?id=startphoto"/>`,
 		`<tr><td align="center"><b><i>𝐔𝐬𝐞 𝐭𝐡𝐞 𝐛𝐮𝐭𝐭𝐨𝐧𝐬 𝐛𝐞𝐥𝐨𝐰 𝐭𝐨 𝐠𝐨 𝐢𝐧𝐬𝐢𝐝𝐞 𝐨𝐫 𝐛𝐚𝐜𝐤.</i></b></td></tr>`,
 	} {
