@@ -277,6 +277,7 @@ ki zaroorat nahi hai aur yeh `$PORT` par listen nahi karta.
    heroku create YOUR_APP_NAME --stack container
    # Existing app ke liye:
    heroku stack:set container -a YOUR_APP_NAME
+   heroku git:remote -a YOUR_APP_NAME
    ```
 
 2. Credentials ko Heroku config vars me set karo; unhe Git me commit mat karo.
