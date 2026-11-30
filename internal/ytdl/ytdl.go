@@ -395,18 +395,11 @@ func isPlaylistURL(raw string) bool {
 }
 
 func (c *Client) resolveInfoStreamURL(ctx context.Context, target string) (Info, string, error) {
-	info, streamURL, fastErr := c.resolveInfoStreamURLWith(ctx, target, "--extractor-args", fastExtractorArgs)
-	if fastErr == nil {
-		return info, streamURL, nil
-	}
-	if ctx.Err() != nil {
-		return Info{}, "", ctx.Err()
-	}
-	info, streamURL, err := c.resolveInfoStreamURLWith(ctx, target)
-	if err != nil {
-		return Info{}, "", fmt.Errorf("yt-dlp: fast extraction failed (%v); fallback failed: %w", fastErr, err)
-	}
-	return info, streamURL, nil
+	result, err := runExtractorAttempts(ctx, target, func(extra ...string) (resolvedStream, error) {
+		info, streamURL, err := c.resolveInfoStreamURLWith(ctx, target, extra...)
+		return resolvedStream{info: info, url: streamURL}, err
+	})
+	return result.info, result.url, err
 }
 
 func (c *Client) resolveInfoStreamURLWith(ctx context.Context, target string, extra ...string) (Info, string, error) {
@@ -623,23 +616,82 @@ func (c *Client) finishPending(webpageURL string, done chan struct{}) {
 	c.mu.Unlock()
 }
 
-// fastExtractorArgs skips the webpage/config bootstrap and uses the Android
-// client, which resolves a direct audio url faster than the default web client.
+// The fast Android Innertube attempt skips webpage/config bootstrap. If it
+// fails, retry Android with the bootstrap enabled before yt-dlp's default clients.
 const fastExtractorArgs = "youtube:player_client=android;player_skip=webpage,configs"
+const innertubeExtractorArgs = "youtube:player_client=android"
 
 func (c *Client) resolveStreamURL(ctx context.Context, webpageURL string) (string, error) {
-	url, fastErr := c.streamURLWith(ctx, webpageURL, "--extractor-args", fastExtractorArgs)
-	if fastErr == nil && url != "" {
-		return url, nil
+	result, err := runExtractorAttempts(ctx, webpageURL, func(extra ...string) (resolvedStream, error) {
+		streamURL, err := c.streamURLWith(ctx, webpageURL, extra...)
+		return resolvedStream{url: streamURL}, err
+	})
+	return result.url, err
+}
+
+type resolvedStream struct {
+	info Info
+	url  string
+}
+
+type extractorAttempt struct {
+	name string
+	args []string
+}
+
+func extractorAttempts(target string) []extractorAttempt {
+	if !isYouTubeTarget(target) {
+		return []extractorAttempt{{name: "yt-dlp default"}}
 	}
-	url, err := c.streamURLWith(ctx, webpageURL)
+	return []extractorAttempt{
+		{
+			name: "fast Android Innertube",
+			args: []string{"--extractor-args", fastExtractorArgs},
+		},
+		{
+			name: "Android Innertube",
+			args: []string{"--extractor-args", innertubeExtractorArgs},
+		},
+		{name: "yt-dlp default"},
+	}
+}
+
+func isYouTubeTarget(target string) bool {
+	target = strings.TrimSpace(target)
+	if strings.HasPrefix(strings.ToLower(target), "ytsearch") {
+		return true
+	}
+	parsed, err := url.Parse(target)
 	if err != nil {
-		if fastErr != nil {
-			return "", fastErr
-		}
-		return "", err
+		return false
 	}
-	return url, nil
+	host := strings.ToLower(parsed.Hostname())
+	return host == "youtu.be" || host == "youtube.com" || strings.HasSuffix(host, ".youtube.com")
+}
+
+func runExtractorAttempts(
+	ctx context.Context,
+	target string,
+	resolve func(...string) (resolvedStream, error),
+) (resolvedStream, error) {
+	failures := make([]error, 0, 3)
+	for _, attempt := range extractorAttempts(target) {
+		if err := ctx.Err(); err != nil {
+			return resolvedStream{}, err
+		}
+		result, err := resolve(attempt.args...)
+		if ctx.Err() != nil {
+			return resolvedStream{}, ctx.Err()
+		}
+		if err == nil && result.url != "" {
+			return result, nil
+		}
+		if err == nil {
+			err = errors.New("no stream URL returned")
+		}
+		failures = append(failures, fmt.Errorf("%s: %w", attempt.name, err))
+	}
+	return resolvedStream{}, fmt.Errorf("yt-dlp: extraction attempts failed: %w", errors.Join(failures...))
 }
 
 func (c *Client) streamURLWith(ctx context.Context, webpageURL string, extra ...string) (string, error) {

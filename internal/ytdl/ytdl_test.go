@@ -10,6 +10,7 @@ package ytdl
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -114,6 +115,65 @@ func TestParseStreamInfoUsesFirstSearchResult(t *testing.T) {
 	}
 	if info.Title != "First" || streamURL != "https://audio.example/first" {
 		t.Fatalf("resolved info = %#v, stream URL = %q", info, streamURL)
+	}
+}
+
+func TestRunExtractorAttemptsFallsBackThroughAndroidInnertube(t *testing.T) {
+	var got [][]string
+	result, err := runExtractorAttempts(context.Background(), "https://www.youtube.com/watch?v=abc", func(args ...string) (resolvedStream, error) {
+		got = append(got, append([]string(nil), args...))
+		if len(got) < 3 {
+			return resolvedStream{}, errors.New("extractor attempt failed")
+		}
+		return resolvedStream{url: "https://audio.example/stream"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := [][]string{
+		{"--extractor-args", fastExtractorArgs},
+		{"--extractor-args", innertubeExtractorArgs},
+		nil,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("extractor attempts = %#v, want %#v", got, want)
+	}
+	if result.url != "https://audio.example/stream" {
+		t.Fatalf("stream URL = %q", result.url)
+	}
+}
+
+func TestRunExtractorAttemptsStopsWhenContextIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	_, err := runExtractorAttempts(ctx, "https://www.youtube.com/watch?v=abc", func(...string) (resolvedStream, error) {
+		calls++
+		cancel()
+		return resolvedStream{}, errors.New("request cancelled")
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("resolution error = %v, want context cancellation", err)
+	}
+	if calls != 1 {
+		t.Fatalf("resolver calls = %d, want 1", calls)
+	}
+}
+
+func TestRunExtractorAttemptsSkipsInnertubeForNonYouTube(t *testing.T) {
+	calls := 0
+	_, err := runExtractorAttempts(context.Background(), "https://soundcloud.com/artist/track", func(args ...string) (resolvedStream, error) {
+		calls++
+		if len(args) != 0 {
+			t.Fatalf("extractor arguments = %#v, want yt-dlp defaults", args)
+		}
+		return resolvedStream{url: "https://audio.example/stream"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("resolver calls = %d, want 1", calls)
 	}
 }
 
