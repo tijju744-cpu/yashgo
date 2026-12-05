@@ -114,23 +114,9 @@ func (b *Bot) cmdNowPlaying(c *cmdCtx) {
 		b.say(c, "ℹ️ Nothing is playing right now.")
 		return
 	}
-	pos := p.Position()
-	duration := trackDuration(t)
-	state := "▶️ Playing"
-	if p.Paused() {
-		state = "⏸ Paused"
+	if err := b.sendNowPlayingMessage(c.ctx, c.peer, c.replyTo, t); err != nil {
+		b.log.Warn("could not send now-playing message", "chat", c.chatID, "err", err)
 	}
-	lines := []string{
-		state + ": " + t.Title,
-		fmt.Sprintf("%s / %s", music.FormatDuration(pos), duration),
-		progressBar(pos, t.Duration),
-		fmt.Sprintf("🔊 %d%%  •  🔁 %s  •  🎛 %s", p.Volume(), p.Loop(), p.Filter().Label()),
-		fmt.Sprintf("📜 Queue: %d", p.QueueLength()),
-	}
-	if t.RequesterName != "" {
-		lines = append(lines, "🙋 "+t.RequesterName)
-	}
-	b.say(c, strings.Join(lines, "\n"))
 }
 
 func (b *Bot) cmdLoop(c *cmdCtx, args string) {

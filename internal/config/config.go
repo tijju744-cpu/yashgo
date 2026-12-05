@@ -160,7 +160,7 @@ func Load() (*Config, error) {
 		SongDurationLimit: time.Duration(envIntAliases(3600, "SONG_DURATION_LIMIT")) * time.Second,
 		EnableVPlay:       envBoolAliases(false, "ENABLE_VPLAY"),
 		MongoURI:          envStringAliases("", "MONGO_URI", "MONGODB_URI"),
-		MongoDatabase:     envStringAliases("MusicBot", "DB_NAME", "MONGODB_DB"),
+		MongoDatabase:     envStringAliases("musicbot", "DB_NAME", "MONGODB_DB"),
 		Prefix:            envString("COMMAND_PREFIX", "/"),
 		OwnerID:           envInt64Aliases(0, "OWNER_ID"),
 		Admins:            envIntListAliases("DEVS", "ADMINS"),
@@ -185,8 +185,11 @@ func Load() (*Config, error) {
 		LogFile:          envString("LOG_FILE", "logs/bot.log"),
 	}
 
-	if cfg.AppID == 0 || cfg.AppHash == "" {
-		return nil, fmt.Errorf("TG_APP_ID / TG_APP_HASH are empty: create an app at https://my.telegram.org/apps")
+	if cfg.AppHash == "" {
+		return nil, fmt.Errorf("TG_APP_HASH / API_HASH is empty; it is required even with ASSISTANT_SESSION")
+	}
+	if cfg.AppID == 0 {
+		return nil, fmt.Errorf("TG_APP_ID / API_ID is empty; it is required even with ASSISTANT_SESSION")
 	}
 	if len(cfg.Prefix) != 1 {
 		cfg.Prefix = "/"

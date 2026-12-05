@@ -93,7 +93,7 @@ brew install ffmpeg yt-dlp
    TOKEN=123456:ABC-DEF...
    STRING1=1BVtsOK...               # ek assistant session; phone/OTP ki zaroorat nahi
    MONGO_URI=mongodb+srv://user:pass@cluster.mongodb.net/
-   DB_NAME=MusicBot
+   DB_NAME=musicbot
    OWNER_ID=8488050150
    LOGGER_ID=-1001234567890
    DOWNLOADS_DIR=data/cache/downloads
@@ -119,8 +119,12 @@ brew install ffmpeg yt-dlp
 
    `.env.example` mein `API_URL`, `API_KEY`, `DEFAULT_SERVICE`, aur
    `COOKIES_URL` compatibility placeholders hain, lekin is Go implementation
-   mein use nahi hote. Cookies ke liye local `YTDLP_COOKIES_FILE` environment
-   variable set karein; cookies URL fetch nahi kiya jata.
+   mein use nahi hote. `API_ID` aur `API_HASH` hamesha manually set karein;
+   Pyrogram session string ka embedded API ID ignore hota hai. Session account
+   alag ho sakta hai, lekin `API_ID` aur `API_HASH` ek hi Telegram app ke pair
+   hone chahiye. Cookies ke liye local
+   `YTDLP_COOKIES_FILE` environment variable set karein; cookies URL fetch nahi
+   kiya jata.
 
 4. **Group me add karo** — supergroup hona chahiye (basic group me voice chat nahi
    hota). Assistant account **aur** bot account (`BOT_TOKEN`) dono ko group me

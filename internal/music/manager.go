@@ -49,7 +49,15 @@ func NewManager(log *slog.Logger, res Resolver, opts Options, hooks Hooks) *Mana
 func (m *Manager) Get(chatID int64) *Player {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.players[chatID]
+	p := m.players[chatID]
+	if p != nil && p.ChatID() != chatID {
+		if m.log != nil {
+			m.log.Error("refusing player mapped to a different chat", "requested_chat", chatID, "player_chat", p.ChatID())
+		}
+		delete(m.players, chatID)
+		return nil
+	}
+	return p
 }
 
 // Players returns a snapshot of every tracked player.
@@ -57,7 +65,19 @@ func (m *Manager) Players() []*Player {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]*Player, 0, len(m.players))
-	for _, p := range m.players {
+	for chatID, p := range m.players {
+		if p == nil {
+			if m.log != nil {
+				m.log.Error("skipping nil player mapping", "mapped_chat", chatID)
+			}
+			continue
+		}
+		if p.ChatID() != chatID {
+			if m.log != nil {
+				m.log.Error("skipping player mapped to a different chat", "mapped_chat", chatID, "player_chat", p.ChatID())
+			}
+			continue
+		}
 		out = append(out, p)
 	}
 	return out
@@ -72,6 +92,13 @@ func (m *Manager) Ensure(ctx context.Context, chat ChatInfo, join JoinFunc) (*Pl
 
 	m.mu.Lock()
 	existing := m.players[chat.ID]
+	if existing != nil && existing.ChatID() != chat.ID {
+		if m.log != nil {
+			m.log.Error("discarding invalid player mapping", "requested_chat", chat.ID, "player_chat", existing.ChatID())
+		}
+		delete(m.players, chat.ID)
+		existing = nil
+	}
 	if existing != nil && !existing.Closed() && sameGroupCall(existing.Chat().Call, chat.Call) {
 		m.mu.Unlock()
 		return existing, nil
@@ -94,7 +121,15 @@ func (m *Manager) Ensure(ctx context.Context, chat ChatInfo, join JoinFunc) (*Pl
 	})
 
 	m.mu.Lock()
-	if existing = m.players[chat.ID]; existing != nil && !existing.Closed() {
+	existing = m.players[chat.ID]
+	if existing != nil && existing.ChatID() != chat.ID {
+		if m.log != nil {
+			m.log.Error("discarding invalid player mapping", "requested_chat", chat.ID, "player_chat", existing.ChatID())
+		}
+		delete(m.players, chat.ID)
+		existing = nil
+	}
+	if existing != nil && !existing.Closed() {
 		if sameGroupCall(existing.Chat().Call, chat.Call) {
 			m.mu.Unlock()
 			go func() {

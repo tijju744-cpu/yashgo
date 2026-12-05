@@ -82,6 +82,7 @@ func New(cfg *config.Config, log *slog.Logger) (*Bot, error) {
 	// resolve group access hashes for voice chat joining.
 	assistantDispatcher.OnNewMessage(b.onAssistantMessage)
 	assistantDispatcher.OnNewChannelMessage(b.onAssistantChannelMessage)
+	assistantDispatcher.OnGroupCall(b.onAssistantGroupCall)
 
 	if cfg.BotToken != "" {
 		b.botClient = telegram.NewClient(cfg.AppID, cfg.AppHash, telegram.Options{
@@ -130,6 +131,9 @@ func (b *Bot) assistantSessionStorage() (session.Storage, error) {
 		if err != nil {
 			return nil, fmt.Errorf("ASSISTANT_SESSION is not a valid Telethon/Pyrogram string session: %w", err)
 		}
+	}
+	if b.cfg.AppID == 0 {
+		return nil, fmt.Errorf("API_ID is required to use an assistant session")
 	}
 	if dir := filepath.Dir(b.cfg.SessionFile); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

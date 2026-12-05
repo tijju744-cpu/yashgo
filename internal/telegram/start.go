@@ -26,30 +26,18 @@ const startTemplate = `
 <h2><b>Hey {user} 🪶</b></h2>
 
 <table bordered compact>
-<tr><td align="center"><b>This is {bot}. A music player bot with some awesome and useful features. Click on the help button for more info.</b></td></tr>
+<tr><td align="center"><b>I bring music to your Telegram voice and video chats from YouTube, Spotify, SoundCloud, Apple Music and more — with seamless playback, queue management, autoplay, loop, shuffle, seek and speed controls. ♫</b></td></tr>
 </table>
 
 {image}
 
-<table bordered compact>
-<tr><td align="center"><b><i>𝐔𝐬𝐞 𝐭𝐡𝐞 𝐛𝐮𝐭𝐭𝐨𝐧𝐬 𝐛𝐞𝐥𝐨𝐰 𝐭𝐨 𝐠𝐨 𝐢𝐧𝐬𝐢𝐝𝐞 𝐨𝐫 𝐛𝐚𝐜𝐤.</i></b></td></tr>
-</table>`
+<p><b>✦ To access all my features, tap the buttons below!</b></p>`
 
-const startFallbackTemplate = `★ ʜєʏ {user}
+const startFallbackTemplate = `★ Hey {user}
 
-❖ ɪ ᴀᴍ {bot} ʏᴏᴜʀ ᴍᴜꜱɪᴄ ᴘʟᴀʏєʀ ʙᴏᴛ 🎧
+I bring music to your Telegram voice and video chats from YouTube, Spotify, SoundCloud, Apple Music and more — with seamless playback, queue management, autoplay, loop, shuffle, seek and speed controls. ♫
 
-<blockquote expandable>▸ ꜰᴀꜱᴛ • ʟᴀɢ ꜰʀєє • ɴᴏ ᴀᴅꜱ.
-▸ ᴀᴜᴛᴏᴘʟᴀʏ, ᴀᴜᴅɪᴏ, ᴠɪᴅєᴏ ᴘʟᴀʏ.
-▸ ʜɪɢʜ ǫᴜᴀʟɪᴛʏ ꜱᴏᴜɴᴅ ᴡɪᴛʜ ꜱᴍᴏᴏᴛʜ ꜱᴛʀєᴀᴍɪɴɢ.
-▸ ʏᴏᴜᴛᴜʙє, ꜱᴘᴏᴛɪꜰʏ ᴀɴᴅ ᴍᴀɴʏ ꜱᴏᴜʀᴄєꜱ ꜱᴜᴘᴘᴏʀᴛєᴅ.
-▸ ǫᴜєᴜє, ꜱᴋɪᴘ, ᴘᴀᴜꜱє, ʀєꜱᴜᴍє ᴀɴᴅ ʟᴏᴏᴘ ᴄᴏɴᴛʀᴏʟꜱ.
-▸ 24/7 ᴏɴʟɪɴє, ʙᴜɪʟᴛ ꜰᴏʀ ʙєᴛᴛєʀ ᴠᴄ єxᴘєʀɪєɴᴄє.</blockquote>
-
-❖ ᴀᴅᴅ ᴍє ᴛᴏ ʏᴏᴜʀ ɢʀᴏᴜᴘ ᴀɴᴅ єɴᴊᴏʏ ᴍᴜꜱɪᴄ ᴡɪᴛʜ ꜰʀɪєɴᴅꜱ 🎶
-❖ ᴊᴜꜱᴛ ᴘʟᴀʏ, ʀєʟᴀx ᴀɴᴅ ᴠɪʙє 💫
-
-▸ ᴍᴏʀє ɪɴꜰᴏ → ᴛᴀᴘ ʜєʟᴘ ʙᴜᴛᴛᴏɴ.`
+✦ To access all my features, tap the buttons below!`
 
 // cmdStart sends the rich welcome card with inline buttons.
 func (b *Bot) cmdStart(c *cmdCtx) {
@@ -58,12 +46,20 @@ func (b *Bot) cmdStart(c *cmdCtx) {
 		return
 	}
 	fallbackText := b.startFallbackCardText(c.userName)
+	markup, markupJSON := b.startMarkup(), b.startMarkupJSON()
+	groupChat := isGroupPeer(c.peer)
+	if groupChat {
+		markup, markupJSON = b.groupHelpMarkup()
+	}
 
 	if b.apiSender != nil {
 		if chatID := chatIDOfInputPeer(c.peer); chatID != 0 {
-			images := b.nextStartImages()
+			var images []string
+			if !groupChat {
+				images = b.nextStartImages()
+			}
 			for _, image := range images {
-				if err := b.apiSender.sendRichMessage(c.ctx, chatID, b.startRichMessage(c.userName, image), b.startMarkupJSON()); err == nil {
+				if err := b.apiSender.sendRichMessage(c.ctx, chatID, b.startRichMessage(c.userName, image), markupJSON); err == nil {
 					b.rememberStartImage(image)
 					return
 				} else {
@@ -71,7 +67,7 @@ func (b *Bot) cmdStart(c *cmdCtx) {
 				}
 			}
 			for _, image := range images {
-				if err := b.apiSender.sendPhotoURL(c.ctx, chatID, image, fallbackText, "HTML", b.startMarkupJSON()); err == nil {
+				if err := b.apiSender.sendPhotoURL(c.ctx, chatID, image, fallbackText, "HTML", markupJSON); err == nil {
 					b.rememberStartImage(image)
 					return
 				} else {
@@ -79,7 +75,7 @@ func (b *Bot) cmdStart(c *cmdCtx) {
 				}
 			}
 			if len(images) == 0 {
-				if err := b.apiSender.sendRichMessage(c.ctx, chatID, b.startRichMessage(c.userName, ""), b.startMarkupJSON()); err == nil {
+				if err := b.apiSender.sendRichMessage(c.ctx, chatID, b.startRichMessage(c.userName, ""), markupJSON); err == nil {
 					return
 				} else {
 					b.log.Warn("could not send rich start card", "err", err)
@@ -87,12 +83,11 @@ func (b *Bot) cmdStart(c *cmdCtx) {
 			}
 		}
 	}
-
 	resolver := func(int64) (tg.InputUserClass, error) {
 		return nil, errors.New("no user resolver")
 	}
 	sender := message.NewSender(api)
-	_, err := sender.To(c.peer).Markup(b.startMarkup()).StyledText(c.ctx, html.String(resolver, fallbackText))
+	_, err := sender.To(c.peer).Markup(markup).StyledText(c.ctx, html.String(resolver, styledHTMLText(fallbackText)))
 	if err == nil {
 		return
 	}
@@ -101,7 +96,7 @@ func (b *Bot) cmdStart(c *cmdCtx) {
 	if chatID == 0 || b.apiSender == nil {
 		return
 	}
-	if apiErr := b.apiSender.sendText(c.ctx, chatID, fallbackText, 0, "HTML", b.startMarkupJSON()); apiErr != nil {
+	if apiErr := b.apiSender.sendText(c.ctx, chatID, fallbackText, 0, "HTML", markupJSON); apiErr != nil {
 		b.log.Warn("could not send start card", "err", apiErr)
 	}
 }
@@ -221,6 +216,41 @@ func (b *Bot) startMarkupJSON() map[string]any {
 	}
 }
 
+func (b *Bot) groupHelpMarkup() (tg.ReplyMarkupClass, map[string]any) {
+	url := b.helpDeepLink()
+	button := tg.KeyboardInlineButton{Text: styledBotText(helpButtonText)}
+	buttonJSON := map[string]any{"text": helpButtonText}
+	if url != "" {
+		button.Type = &tg.InlineButtonTypeURL{URL: url}
+		buttonJSON["url"] = url
+	} else {
+		button.Type = &tg.InlineButtonTypeCallback{Data: []byte("help")}
+		buttonJSON["callback_data"] = "help"
+	}
+	return &tg.ReplyInlineMarkup{Rows: []tg.KeyboardInlineButtonRow{{
+		Buttons: []tg.KeyboardInlineButton{button},
+	}}}, map[string]any{"inline_keyboard": [][]map[string]any{{buttonJSON}}}
+}
+
+func (b *Bot) helpDeepLink() string {
+	if self := b.commandSelf(); self != nil {
+		if username := strings.TrimPrefix(strings.TrimSpace(self.Username), "@"); username != "" {
+			return "https://t.me/" + username + "?start=help"
+		}
+	}
+	b.log.Warn("cannot create private help link because the bot username is unavailable")
+	return ""
+}
+
+func isGroupPeer(peer tg.InputPeerClass) bool {
+	switch peer.(type) {
+	case *tg.InputPeerChannel, *tg.InputPeerChat:
+		return true
+	default:
+		return false
+	}
+}
+
 func (b *Bot) botDisplayName() string {
 	if self := b.commandSelf(); self != nil {
 		if self.FirstName != "" {
@@ -271,14 +301,14 @@ func (b *Bot) startMarkup() tg.ReplyMarkupClass {
 	addURL, owner, support := b.startLinks()
 	rows := []tg.KeyboardInlineButtonRow{
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: addGroupButtonText, Type: &tg.InlineButtonTypeURL{URL: addURL}},
+			{Text: styledBotText(addGroupButtonText), Type: &tg.InlineButtonTypeURL{URL: addURL}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: ownerButtonText, Type: &tg.InlineButtonTypeURL{URL: owner}},
-			{Text: supportButtonText, Type: &tg.InlineButtonTypeURL{URL: support}},
+			{Text: styledBotText(ownerButtonText), Type: &tg.InlineButtonTypeURL{URL: owner}},
+			{Text: styledBotText(supportButtonText), Type: &tg.InlineButtonTypeURL{URL: support}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: helpButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
+			{Text: styledBotText(helpButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
 		}},
 	}
 	return &tg.ReplyInlineMarkup{Rows: rows}
@@ -319,24 +349,24 @@ const (
 func (b *Bot) helpMarkup() tg.ReplyMarkupClass {
 	return &tg.ReplyInlineMarkup{Rows: []tg.KeyboardInlineButtonRow{
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: adminButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("admin")}},
-			{Text: authButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("auth")}},
-			{Text: langButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("lang")}},
+			{Text: styledBotText(adminButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("admin")}},
+			{Text: styledBotText(authButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("auth")}},
+			{Text: styledBotText(langButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("lang")}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: generalButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("general")}},
-			{Text: playButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("play")}},
-			{Text: queueButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("queue")}},
+			{Text: styledBotText(generalButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("general")}},
+			{Text: styledBotText(playButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("play")}},
+			{Text: styledBotText(queueButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("queue")}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: audioButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("audio")}},
-			{Text: voiceButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("voice")}},
+			{Text: styledBotText(audioButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("audio")}},
+			{Text: styledBotText(voiceButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("voice")}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: ownerButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("owner")}},
+			{Text: styledBotText(ownerButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("owner")}},
 		}},
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: backButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("start")}},
+			{Text: styledBotText(backButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("start")}},
 		}},
 	}}
 }
@@ -345,8 +375,8 @@ func (b *Bot) helpMarkup() tg.ReplyMarkupClass {
 func (b *Bot) categoryMarkup() tg.ReplyMarkupClass {
 	return &tg.ReplyInlineMarkup{Rows: []tg.KeyboardInlineButtonRow{
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: backButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
-			{Text: closeButtonText, Type: &tg.InlineButtonTypeCallback{Data: []byte("close")}},
+			{Text: styledBotText(backButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("help")}},
+			{Text: styledBotText(closeButtonText), Type: &tg.InlineButtonTypeCallback{Data: []byte("close")}},
 		}},
 	}}
 }
@@ -386,6 +416,11 @@ func (b *Bot) categoryMarkupJSON() map[string]any {
 // sendStyled sends HTML text with inline buttons over MTProto, falling back to
 // the HTTP Bot API when the peer's access hash is unusable.
 func (b *Bot) sendStyled(ctx context.Context, peer tg.InputPeerClass, replyTo int, text string, markup tg.ReplyMarkupClass, markupJSON map[string]any) error {
+	return b.sendHTML(ctx, peer, replyTo, styledHTMLText(text), markup, markupJSON)
+}
+
+func (b *Bot) sendHTML(ctx context.Context, peer tg.InputPeerClass, replyTo int, text string, markup tg.ReplyMarkupClass, markupJSON map[string]any) error {
+	text = styledHTMLText(text)
 	api := b.commandAPI()
 	if api == nil {
 		api = b.assistantAPIClient()
@@ -410,7 +445,11 @@ func (b *Bot) sendStyled(ctx context.Context, peer tg.InputPeerClass, replyTo in
 	}
 	b.log.Debug("styled send failed, retrying via Bot API", "err", err)
 	if chatID := chatIDOfInputPeer(peer); chatID != 0 && b.apiSender != nil {
-		return b.apiSender.sendText(ctx, chatID, text, replyTo, "HTML", markupJSON)
+		var replyMarkup any
+		if markupJSON != nil {
+			replyMarkup = markupJSON
+		}
+		return b.apiSender.sendText(ctx, chatID, text, replyTo, "HTML", replyMarkup)
 	}
 	return err
 }
@@ -421,6 +460,7 @@ func (b *Bot) editCard(ctx context.Context, peer tg.InputPeerClass, msgID int, t
 	if peer == nil || msgID == 0 {
 		return errors.New("no message to edit")
 	}
+	text = styledHTMLText(text)
 	if chatID := chatIDOfInputPeer(peer); chatID != 0 && b.apiSender != nil {
 		if err := b.apiSender.editText(ctx, chatID, msgID, text, "HTML", markupJSON); err == nil {
 			return nil
@@ -452,26 +492,88 @@ func (b *Bot) editCard(ctx context.Context, peer tg.InputPeerClass, msgID int, t
 	return b.sendStyled(ctx, peer, 0, text, markup, markupJSON)
 }
 
-// deleteBotMessage removes one of the bot's own messages.
-func (b *Bot) deleteBotMessage(ctx context.Context, peer tg.InputPeerClass, msgID int) {
-	if msgID == 0 {
-		return
-	}
-	if api := b.commandAPI(); api != nil {
-		if _, err := api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{
-			Revoke: true,
-			ID:     []int{msgID},
-		}); err == nil {
-			return
-		} else {
-			b.log.Debug("mtproto delete failed", "err", err)
-		}
+func (b *Bot) editReplyMarkup(ctx context.Context, peer tg.InputPeerClass, msgID int, markup tg.ReplyMarkupClass, markupJSON map[string]any) error {
+	if peer == nil || msgID == 0 {
+		return errors.New("no message to edit")
 	}
 	if chatID := chatIDOfInputPeer(peer); chatID != 0 && b.apiSender != nil {
-		if err := b.apiSender.deleteMessage(ctx, chatID, msgID); err != nil {
-			b.log.Warn("could not delete help message", "err", err)
+		if err := b.apiSender.editReplyMarkup(ctx, chatID, msgID, markupJSON); err == nil {
+			return nil
+		} else {
+			b.log.Debug("Bot API reply markup edit failed", "err", err)
 		}
 	}
+	api := b.commandAPI()
+	if api == nil {
+		api = b.assistantAPIClient()
+	}
+	if api == nil {
+		return errors.New("no Telegram client is available to edit reply markup")
+	}
+	req := &tg.MessagesEditMessageRequest{Peer: peer, ID: msgID}
+	req.SetReplyMarkup(markup)
+	if _, err := api.MessagesEditMessage(ctx, req); err != nil {
+		return err
+	}
+	return nil
+}
+
+// deleteBotMessage removes one of the bot's own messages.
+func (b *Bot) deleteBotMessage(ctx context.Context, peer tg.InputPeerClass, msgID int) error {
+	fail := func(err error) error {
+		b.log.Warn("could not delete Telegram message", "chat", chatIDOfInputPeer(peer), "message_id", msgID, "err", err)
+		return err
+	}
+	if peer == nil || msgID <= 0 {
+		return fail(errors.New("invalid peer or message id"))
+	}
+
+	var botAPIErr error
+	if chatID := chatIDOfInputPeer(peer); chatID != 0 && b.apiSender != nil {
+		if err := b.apiSender.deleteMessage(ctx, chatID, msgID); err == nil {
+			return nil
+		} else {
+			botAPIErr = fmt.Errorf("Bot API delete failed: %w", err)
+		}
+	}
+
+	api := b.commandAPI()
+	if api == nil {
+		api = b.assistantAPIClient()
+	}
+	if api == nil {
+		if botAPIErr != nil {
+			return fail(botAPIErr)
+		}
+		return fail(errors.New("no Telegram client is available to delete the message"))
+	}
+
+	var err error
+	switch p := peer.(type) {
+	case *tg.InputPeerChannel:
+		channelID, accessHash := p.ChannelID, p.AccessHash
+		if channel := b.cachedChannel(internalChatIDOfInputPeer(peer)); channel != nil && channel.AccessHash != 0 {
+			accessHash = channel.AccessHash
+		}
+		_, err = api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
+			Channel: &tg.InputChannel{ChannelID: channelID, AccessHash: accessHash},
+			ID:      []int{msgID},
+		})
+	case *tg.InputPeerChat, *tg.InputPeerUser, *tg.InputPeerSelf:
+		_, err = api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{
+			Revoke: true,
+			ID:     []int{msgID},
+		})
+	default:
+		err = fmt.Errorf("unsupported peer type %T", peer)
+	}
+	if err != nil {
+		if botAPIErr != nil {
+			return fail(fmt.Errorf("%v; MTProto delete failed: %w", botAPIErr, err))
+		}
+		return fail(fmt.Errorf("MTProto delete failed: %w", err))
+	}
+	return nil
 }
 
 // onCallbackQuery answers the inline buttons of the help and start cards.
@@ -484,7 +586,7 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 	answer := func(text string) {
 		if _, err := api.MessagesSetBotCallbackAnswer(ctx, &tg.MessagesSetBotCallbackAnswerRequest{
 			QueryID: q.QueryID,
-			Message: text,
+			Message: styledBotText(text),
 		}); err != nil {
 			b.log.Debug("could not answer callback", "err", err)
 		}
@@ -499,8 +601,12 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 		b.handleMoodCallback(ctx, e, q, peer, data, answer)
 		return nil
 	}
-	if strings.HasPrefix(data, "queue:close:") {
-		if !b.spam.allowCallback(q.UserID, data) {
+	if data == "np:autoplay" {
+		b.handleNowPlayingAutoplayCallback(ctx, q, peer, answer)
+		return nil
+	}
+	if data == "np:close" {
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 			answer("Please wait a moment")
 			return nil
 		}
@@ -508,47 +614,32 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			answer("Could not find this chat")
 			return nil
 		}
-		position, err := strconv.Atoi(strings.TrimPrefix(data, "queue:close:"))
-		if err != nil {
-			answer("Could not remove this track")
+		if err := b.deleteBotMessage(ctx, peer, q.MsgID); err != nil {
+			answer("Could not close the card")
 			return nil
 		}
-		chatID := chatIDOf(q.Peer)
-		player := b.manager.Get(chatID)
-		if player == nil || player.Closed() {
-			answer("Nothing is queued")
+		answer("Closed")
+		return nil
+	}
+	if strings.HasPrefix(data, "queue:close:") {
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
+			answer("Please wait a moment")
 			return nil
 		}
-		c := &cmdCtx{
-			ctx: ctx, peer: peer, userID: q.UserID, chatID: chatID,
-			msg: &tg.Message{PeerID: q.Peer},
-		}
-		if !b.isAdmin(c) {
-			answer("Only chat admins can remove queued tracks")
+		if peer == nil {
+			answer("Could not find this chat")
 			return nil
 		}
-		state, hasQueueCard := b.queuedCard(chatID, q.MsgID)
-		removed := 0
-		if hasQueueCard {
-			urls := make([]string, 0, len(state.tracks))
-			for _, track := range state.tracks {
-				urls = append(urls, track.URL)
-			}
-			removed = player.RemoveQueuedURLs(urls)
-		} else if _, err := player.RemoveAt(position); err == nil {
-			removed = 1
-		}
-		b.forgetQueueCard(chatID, q.MsgID)
-		b.deleteBotMessage(ctx, peer, q.MsgID)
-		if removed == 0 {
-			answer("That track is no longer queued")
+		if err := b.deleteBotMessage(ctx, peer, q.MsgID); err != nil {
+			answer("Could not close the card")
 			return nil
 		}
-		answer("Removed from queue")
+		b.forgetQueueCard(chatIDOf(q.Peer), q.MsgID)
+		answer("Closed")
 		return nil
 	}
 	if strings.HasPrefix(data, "queue:play:") {
-		if !b.spam.allowCallback(q.UserID, data) {
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 			answer("Please wait a moment")
 			return nil
 		}
@@ -599,13 +690,17 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 				answer("Could not move this track")
 				return nil
 			}
+			if hasQueueCard {
+				b.forgetQueueCard(chatID, q.MsgID)
+			}
 			if _, err := player.Skip(1); err != nil {
+				if hasQueueCard {
+					b.rememberQueueCard(chatID, q.MsgID, state.tracks)
+				}
 				answer("Could not play this track")
 			} else {
 				answer("Playing now")
-				if !hasQueueCard {
-					b.deleteBotMessage(ctx, peer, q.MsgID)
-				}
+				b.deleteBotMessage(ctx, peer, q.MsgID)
 			}
 		} else if player.QueueLength() > 0 {
 			if position > 0 {
@@ -614,11 +709,12 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 					return nil
 				}
 			}
+			if hasQueueCard {
+				b.forgetQueueCard(chatID, q.MsgID)
+			}
+			b.deleteBotMessage(ctx, peer, q.MsgID)
 			player.Wake()
 			answer("Playback started")
-			if !hasQueueCard {
-				b.deleteBotMessage(ctx, peer, q.MsgID)
-			}
 		} else {
 			answer("Queue is empty")
 		}
@@ -626,7 +722,7 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 	}
 	switch data {
 	case "help":
-		if !b.spam.allowCallback(q.UserID, data) {
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 			answer("Already sent 👇")
 			return nil
 		}
@@ -639,7 +735,7 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			b.log.Warn("could not open help", "err", err)
 		}
 	case "start", "home":
-		if !b.spam.allowCallback(q.UserID, data) {
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 			answer("Already open 👇")
 			return nil
 		}
@@ -661,7 +757,7 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			b.log.Warn("could not open start", "err", err)
 		}
 	case "general", "play", "queue", "admin", "audio", "voice", "auth", "lang":
-		if !b.spam.allowCallback(q.UserID, data) {
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 			answer("Already open 👇")
 			return nil
 		}
@@ -679,10 +775,13 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			b.log.Warn("could not open command card", "category", data, "err", err)
 		}
 	case "close":
+		if err := b.deleteBotMessage(ctx, peer, q.MsgID); err != nil {
+			answer("Could not close the card")
+			return nil
+		}
 		answer("Closed")
-		b.deleteBotMessage(ctx, peer, q.MsgID)
 	case "queue:play":
-		if !b.spam.allowCallback(q.UserID, data) {
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 			answer("Please wait a moment")
 			return nil
 		}
@@ -735,8 +834,8 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 		if err := b.editCard(ctx, peer, q.MsgID, b.ownerHelpText(), b.categoryMarkup(), b.categoryMarkupJSON()); err != nil {
 			b.log.Warn("could not open owner menu", "user", q.UserID, "err", err)
 		}
-	case "np:toggle", "np:queue", "np:skip":
-		if !b.spam.allowCallback(q.UserID, data) {
+	case "np:toggle", "np:queue", "np:skip", "np:stop":
+		if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 			answer("Please wait a moment")
 			return nil
 		}
@@ -800,6 +899,16 @@ func (b *Bot) onCallbackQuery(ctx context.Context, e tg.Entities, q *tg.UpdateBo
 			} else {
 				answer("Skipped")
 			}
+		case "np:stop":
+			cleared, err := player.Stop()
+			if err != nil {
+				answer("Could not stop playback: " + err.Error())
+				return nil
+			}
+			b.stopVideoPresentation(chatID)
+			b.manager.Leave(chatID, "now-playing stop")
+			b.audit(chatID, "⏹ now-playing — playback stopped, assistant left the voice chat")
+			answer(fmt.Sprintf("Stopped — %d queued tracks cleared", cleared))
 		}
 	default:
 		answer("Unknown action")

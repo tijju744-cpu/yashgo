@@ -45,16 +45,29 @@ func TestAutoplayControlButtonShowsStateAndToggleAction(t *testing.T) {
 	for _, test := range []struct {
 		enabled bool
 		text    string
+		style   string
 	}{
-		{enabled: false, text: "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐅𝐅 ❌"},
-		{enabled: true, text: "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐍 ✅"},
+		{enabled: false, text: styledBotText("♾ AUTO: OFF ❌"), style: "danger"},
+		{enabled: true, text: styledBotText("♾ AUTO: ON ✅"), style: "success"},
 	} {
 		markup, ok := autoplayMarkupJSON(test.enabled)["inline_keyboard"].([][]map[string]any)
 		if !ok || len(markup) != 1 || len(markup[0]) != 1 {
 			t.Fatalf("autoplay keyboard = %#v; want one toggle button", markup)
 		}
-		if markup[0][0]["text"] != test.text || markup[0][0]["callback_data"] != autoplayToggleCallback {
-			t.Errorf("autoplay button = %#v; want text %q and callback %q", markup[0][0], test.text, autoplayToggleCallback)
+		if markup[0][0]["text"] != test.text ||
+			markup[0][0]["callback_data"] != autoplayToggleCallback ||
+			markup[0][0]["style"] != test.style {
+			t.Errorf("autoplay button = %#v; want text %q, callback %q, and style %q", markup[0][0], test.text, autoplayToggleCallback, test.style)
 		}
+	}
+}
+
+func TestAutoplayControlTextMatchesRequestedRichCopy(t *testing.T) {
+	want := "<b>" + fancyText("Never Stop The Music") + "</b>\n" +
+		fancyText(autoplayDescription()) + "\n\n" +
+		"♫ <b>" + fancyText("Smart Music Discovery") + "</b>\n" +
+		fancyText("Finds Similar Songs And Adds The Next Track Automatically, So You Can Keep Listening Without Managing The Queue.")
+	if got := autoplayControlText(); got != want {
+		t.Fatalf("autoplayControlText() = %q, want %q", got, want)
 	}
 }

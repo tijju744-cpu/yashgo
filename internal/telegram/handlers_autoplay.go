@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/telegram/message"
+	"github.com/gotd/td/telegram/message/rich"
 	"github.com/gotd/td/tg"
 	"gomusicbot/internal/music"
 	"gomusicbot/internal/store"
@@ -20,6 +22,9 @@ import (
 )
 
 const autoplayToggleCallback = "autoplay_toggle"
+
+// Prefer rich messages; fall back to Bot API HTML to retain coloured buttons.
+const autoplayUseRich = true
 
 func (b *Bot) cmdAutoplay(c *cmdCtx, args string) {
 	if !b.requireGroupAdmin(c) {
@@ -39,6 +44,27 @@ func (b *Bot) cmdAutoplay(c *cmdCtx, args string) {
 		return
 	}
 	enabled := b.store.Get(c.chatID).AutoPlay
+	if autoplayUseRich {
+		api := b.commandAPI()
+		if api == nil {
+			api = b.assistantAPIClient()
+		}
+		if api != nil {
+			if err := sendAutoplayRich(c.ctx, message.NewSender(api), c.peer, enabled); err == nil {
+				return
+			} else {
+				b.log.Warn("could not send rich autoplay control, using fallback", "chat", c.chatID, "err", err)
+			}
+		}
+	}
+	if b.apiSender != nil {
+		chatID := chatIDOfInputPeer(c.peer)
+		_, err := b.apiSender.sendTextWithID(c.ctx, chatID, autoplayControlText(), c.replyTo, "HTML", autoplayMarkupJSON(enabled))
+		if err == nil {
+			return
+		}
+		b.log.Warn("could not send coloured autoplay control, using fallback", "chat", c.chatID, "err", err)
+	}
 	if err := b.sendStyled(c.ctx, c.peer, c.replyTo, autoplayControlText(),
 		autoplayMarkup(enabled), autoplayMarkupJSON(enabled)); err != nil {
 		b.log.Warn("could not send autoplay control", "chat", c.chatID, "err", err)
@@ -52,7 +78,7 @@ func (b *Bot) handleAutoplayCallback(
 	peer tg.InputPeerClass,
 	answer func(string),
 ) {
-	if !b.spam.allowCallback(q.UserID, autoplayToggleCallback) {
+	if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, autoplayToggleCallback) {
 		answer("Please wait a moment")
 		return
 	}
@@ -112,6 +138,70 @@ func (b *Bot) handleAutoplayCallback(
 	answer(fmt.Sprintf("Autoplay has been %s.", state))
 }
 
+func (b *Bot) handleNowPlayingAutoplayCallback(
+	ctx context.Context,
+	q *tg.UpdateBotCallbackQuery,
+	peer tg.InputPeerClass,
+	answer func(string),
+) {
+	const callback = "np:autoplay"
+	if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, callback) {
+		answer("Please wait a moment")
+		return
+	}
+	if peer == nil {
+		answer("Could not find this chat")
+		return
+	}
+	chatID := chatIDOf(q.Peer)
+	command := &cmdCtx{
+		ctx:    ctx,
+		msg:    &tg.Message{PeerID: q.Peer},
+		peer:   peer,
+		userID: q.UserID,
+		chatID: chatID,
+	}
+	isAdmin, err := b.isGroupAdmin(command)
+	if err != nil {
+		b.log.Warn("could not verify group admin for now-playing autoplay", "chat", chatID, "user", q.UserID, "err", err)
+		answer("Could not verify group admin status")
+		return
+	}
+	if !isAdmin {
+		answer("Only group admins can change autoplay")
+		return
+	}
+	player := b.manager.Get(chatID)
+	if player == nil || player.Closed() {
+		answer("Bot is not streaming in the voice chat.")
+		return
+	}
+	if _, playing := player.Current(); !playing {
+		answer("Bot is not streaming in the voice chat.")
+		return
+	}
+	callID := int64(0)
+	if call := player.Chat().Call; call != nil {
+		callID = call.ID
+	}
+	enabled, err := b.toggleAutoplay(chatID, callID)
+	if err != nil {
+		b.log.Warn("could not toggle autoplay from now-playing card", "chat", chatID, "err", err)
+		answer("Could not save autoplay setting")
+		return
+	}
+	if err := b.editReplyMarkup(ctx, peer, q.MsgID, nowPlayingMarkup(enabled), nowPlayingMarkupJSON(enabled)); err != nil {
+		b.log.Warn("could not update now-playing autoplay button", "chat", chatID, "err", err)
+		answer("Autoplay changed, but the button could not be updated")
+		return
+	}
+	if enabled {
+		answer("Autoplay enabled")
+		return
+	}
+	answer("Autoplay disabled")
+}
+
 func (b *Bot) toggleAutoplay(chatID, callID int64) (bool, error) {
 	enabled := false
 	err := b.store.Update(chatID, func(chat *store.Chat) {
@@ -125,14 +215,48 @@ func (b *Bot) toggleAutoplay(chatID, callID int64) (bool, error) {
 	return enabled, err
 }
 
+func autoplayRichMessage() tg.InputRichMessageClass {
+	return rich.New(
+		rich.Paragraph(rich.Bold(rich.Plain(fancyText("Never Stop The Music")))),
+		rich.Paragraph(rich.Plain(fancyText(autoplayDescription()))),
+		rich.Divider(),
+		rich.Paragraph(rich.Bold(rich.Plain("♫ "+fancyText("Smart Music Discovery")))),
+		rich.Paragraph(rich.Plain(fancyText("Finds Similar Songs And Adds The Next Track Automatically, So You Can Keep Listening Without Managing The Queue."))),
+	).Input()
+}
+
+func sendAutoplayRich(
+	ctx context.Context,
+	sender *message.Sender,
+	peer tg.InputPeerClass,
+	enabled bool,
+) error {
+	_, err := sender.To(peer).
+		Markup(autoplayMarkup(enabled)).
+		RichMessage(ctx, autoplayRichMessage())
+	return err
+}
+
+func autoplayDescription() string {
+	return "When The Queue Ends, Autoplay Finds A Similar Song And Continues Playing Music In Your Voice Chat."
+}
+
+// autoplayControlText is the HTML twin of the rich card.
 func autoplayControlText() string {
-	return "<b>Autoplay Control</b>\n\nWhen enabled, the bot automatically plays recommended songs when the queue is empty."
+	return "<b>" + fancyText("Never Stop The Music") + "</b>\n" +
+		fancyText(autoplayDescription()) + "\n\n" +
+		"♫ <b>" + fancyText("Smart Music Discovery") + "</b>\n" +
+		fancyText("Finds Similar Songs And Adds The Next Track Automatically, So You Can Keep Listening Without Managing The Queue.")
 }
 
 func autoplayMarkupJSON(enabled bool) map[string]any {
+	style := "danger"
+	if enabled {
+		style = "success"
+	}
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{{
-			{"text": autoplayButtonText(enabled), "callback_data": autoplayToggleCallback},
+			{"text": autoplayButtonText(enabled), "callback_data": autoplayToggleCallback, "style": style},
 		}},
 	}
 }
@@ -148,9 +272,9 @@ func autoplayMarkup(enabled bool) tg.ReplyMarkupClass {
 
 func autoplayButtonText(enabled bool) string {
 	if enabled {
-		return "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐍 ✅"
+		return styledBotText("♾ AUTO: ON ✅")
 	}
-	return "♾ 𝐀𝐔𝐓𝐎𝐏𝐋𝐀𝐘: 𝐎𝐅𝐅 ❌"
+	return styledBotText("♾ AUTO: OFF ❌")
 }
 
 func (b *Bot) streamRelatedTrack(p *music.Player, previous music.Track) bool {

@@ -49,6 +49,22 @@ func (b *Bot) startLoading(c *cmdCtx) *loadingMessage {
 	}
 	handle.chatID = chatIDOfInputPeer(c.peer)
 
+	// Send through the Bot API first so deletion always targets a message
+	// created by the same bot identity.
+	if b.apiSender != nil && handle.chatID != 0 {
+		id, err := b.apiSender.sendTextWithID(c.ctx, handle.chatID, loadingMessageText, c.replyTo, "", nil)
+		if err == nil && id > 0 {
+			handle.botAPI = b.apiSender
+			handle.messageID = id
+			b.log.Info("loading indicator started", "chat", c.chatID, "message", id, "sender", "bot_api")
+			go handle.animate()
+			return handle
+		}
+		if err != nil {
+			b.log.Warn("could not send loading message through Bot API", "chat", c.chatID, "err", err)
+		}
+	}
+
 	api := b.commandAPI()
 	if api == nil {
 		api = b.assistantAPIClient()
@@ -58,26 +74,12 @@ func (b *Bot) startLoading(c *cmdCtx) *loadingMessage {
 		if err == nil && id > 0 {
 			handle.api = api
 			handle.messageID = id
-			b.log.Debug("loading indicator started", "chat", c.chatID, "message", id)
+			b.log.Info("loading indicator started", "chat", c.chatID, "message", id, "sender", "mtproto")
 			go handle.animate()
 			return handle
 		}
 		if err != nil {
-			b.log.Warn("could not send loading message through MTProto", "err", err)
-		}
-	}
-
-	if b.apiSender != nil && handle.chatID != 0 {
-		id, err := b.apiSender.sendTextWithID(c.ctx, handle.chatID, loadingMessageText, c.replyTo, "", nil)
-		if err == nil && id > 0 {
-			handle.botAPI = b.apiSender
-			handle.messageID = id
-			b.log.Debug("loading indicator started", "chat", c.chatID, "message", id)
-			go handle.animate()
-			return handle
-		}
-		if err != nil {
-			b.log.Warn("could not send loading message through Bot API", "err", err)
+			b.log.Warn("could not send loading message through MTProto", "chat", c.chatID, "err", err)
 		}
 	}
 	return nil
@@ -107,6 +109,7 @@ func (m *loadingMessage) animate() {
 func (m *loadingMessage) edit(text string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	text = styledBotText(text)
 	if m.api != nil {
 		_, err := m.api.MessagesEditMessage(ctx, &tg.MessagesEditMessageRequest{
 			Peer:    m.peer,
@@ -138,7 +141,7 @@ func (m *loadingMessage) finish() {
 			err = m.botAPI.deleteMessage(ctx, m.chatID, m.messageID)
 		}
 		if err != nil {
-			m.bot.log.Warn("could not delete loading message", "err", err)
+			m.bot.log.Warn("could not delete loading message", "chat", m.chatID, "message", m.messageID, "err", err)
 		} else {
 			m.bot.log.Info("loading indicator deleted", "chat", m.chatID, "message", m.messageID, "duration", time.Since(m.startedAt))
 		}
@@ -188,7 +191,20 @@ func chatIDOfInputPeer(peer tg.InputPeerClass) int64 {
 	return 0
 }
 
+func internalChatIDOfInputPeer(peer tg.InputPeerClass) int64 {
+	switch p := peer.(type) {
+	case *tg.InputPeerChannel:
+		return p.ChannelID
+	case *tg.InputPeerChat:
+		return p.ChatID
+	case *tg.InputPeerUser:
+		return p.UserID
+	}
+	return 0
+}
+
 func sendMessage(ctx context.Context, api *tg.Client, peer tg.InputPeerClass, replyTo int, text string) (int, error) {
+	text = styledBotText(text)
 	req := &tg.MessagesSendMessageRequest{
 		Peer:     peer,
 		Message:  text,

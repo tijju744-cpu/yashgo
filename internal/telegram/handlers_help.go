@@ -10,10 +10,21 @@ package telegram
 import "strings"
 
 func (b *Bot) cmdHelp(c *cmdCtx) {
-	if err := b.sendStyled(c.ctx, c.peer, 0, b.helpText(), b.helpMarkup(), b.helpMarkupJSON()); err != nil {
-		b.log.Debug("could not send help card", "err", err)
-		b.say(c, b.helpText())
+	text, markup, markupJSON := b.helpText(), b.helpMarkup(), b.helpMarkupJSON()
+	if isGroupPeer(c.peer) {
+		text = b.groupHelpText()
+		markup, markupJSON = b.groupHelpMarkup()
 	}
+	if err := b.sendStyled(c.ctx, c.peer, 0, text, markup, markupJSON); err != nil {
+		b.log.Debug("could not send help card", "err", err)
+		b.say(c, text)
+	}
+}
+
+func (b *Bot) groupHelpText() string {
+	return "✦ <b>HELP &amp; COMMANDS</b>\n\n<blockquote>" +
+		"OPEN THE BOT IN PRIVATE TO BROWSE ALL AVAILABLE COMMANDS.\n\n" +
+		"◎ ALL COMMANDS USE THE " + b.cfg.Prefix + " PREFIX.</blockquote>"
 }
 
 // adminHelpText lists the admin-only commands inside a quote block.

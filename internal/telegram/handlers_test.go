@@ -8,44 +8,126 @@
 package telegram
 
 import (
+	"context"
 	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"gomusicbot/internal/config"
 	"gomusicbot/internal/music"
 	"gomusicbot/internal/store"
 )
 
-func TestUpdateVoiceCallSessionResetsAutoplayOnlyOnCallChange(t *testing.T) {
-	settings := &store.Chat{AutoPlay: true}
+func TestUpdateVoiceCallSessionResetsPlaybackSettingsOnlyOnCallChange(t *testing.T) {
+	settings := &store.Chat{AutoPlay: true, PlayAdminOnly: true}
 	if !updateVoiceCallSession(settings, 101) {
-		t.Fatal("legacy autoplay setting should be reset when its call is unknown")
+		t.Fatal("legacy playback settings should be reset when its call is unknown")
 	}
-	if settings.AutoPlay || settings.VoiceCallID != 101 {
-		t.Fatalf("legacy settings = %+v, want autoplay disabled and call 101", settings)
-	}
-
-	pending := &store.Chat{VoiceCallID: 101, AutoPlay: true, AutoPlayPending: true}
-	if updateVoiceCallSession(pending, 202) {
-		t.Fatal("explicitly enabled pending autoplay should carry into the next call")
-	}
-	if !pending.AutoPlay || pending.AutoPlayPending || pending.VoiceCallID != 202 {
-		t.Fatalf("pending settings = %+v, want autoplay enabled and bound to call 202", pending)
+	if settings.AutoPlay || settings.PlayAdminOnly || settings.VoiceCallID != 101 {
+		t.Fatalf("legacy settings = %+v, want playback switches disabled and call 101", settings)
 	}
 
-	if updateVoiceCallSession(pending, 202) {
-		t.Fatal("same voice call should not reset autoplay")
+	pending := &store.Chat{VoiceCallID: 101, AutoPlay: true, PlayAdminOnly: true, AutoPlayPending: true}
+	if !updateVoiceCallSession(pending, 202) {
+		t.Fatal("restarting the voice chat should reset playback settings")
 	}
-	if !pending.AutoPlay {
-		t.Fatal("autoplay should remain enabled for the same voice call")
+	if pending.AutoPlay || pending.PlayAdminOnly || pending.AutoPlayPending || pending.VoiceCallID != 202 {
+		t.Fatalf("pending settings = %+v, want playback switches disabled and call 202", pending)
+	}
+
+	pending.AutoPlay = true
+	pending.PlayAdminOnly = true
+	if updateVoiceCallSession(pending, 202) {
+		t.Fatal("same voice call should not reset playback settings")
+	}
+	if !pending.AutoPlay || !pending.PlayAdminOnly {
+		t.Fatal("playback settings should remain enabled for the same voice call")
 	}
 
 	if !updateVoiceCallSession(pending, 303) {
-		t.Fatal("restarted voice call should reset autoplay")
+		t.Fatal("restarted voice call should reset playback settings")
 	}
-	if pending.AutoPlay || pending.VoiceCallID != 303 {
-		t.Fatalf("restarted voice call settings = %+v, want autoplay disabled and call 303", pending)
+	if pending.AutoPlay || pending.PlayAdminOnly || pending.VoiceCallID != 303 {
+		t.Fatalf("restarted voice call settings = %+v, want playback switches disabled and call 303", pending)
+	}
+}
+
+func TestEndVoiceCallSessionResetsOnlyTheMatchingCall(t *testing.T) {
+	current := &store.Chat{VoiceCallID: 101, AutoPlay: true, PlayAdminOnly: true, AutoPlayPending: true}
+	if !endVoiceCallSession(current, 101) {
+		t.Fatal("ending the current call should reset enabled playback settings")
+	}
+	if current.VoiceCallID != 0 || current.AutoPlay || current.PlayAdminOnly || current.AutoPlayPending {
+		t.Fatalf("ended call settings = %+v, want playback defaults", current)
+	}
+
+	newer := &store.Chat{VoiceCallID: 202, AutoPlay: true, PlayAdminOnly: true}
+	if endVoiceCallSession(newer, 101) {
+		t.Fatal("stale end event reset settings for a newer call")
+	}
+	if newer.VoiceCallID != 202 || !newer.AutoPlay || !newer.PlayAdminOnly {
+		t.Fatalf("newer call settings changed after stale event: %+v", newer)
+	}
+}
+
+func TestAssistantGroupCallUpdateResetsOnlyItsChat(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	st, err := store.Open(&config.Config{DataFile: filepath.Join(t.TempDir(), "chats.json")}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for chatID, callID := range map[int64]int64{42: 101, 43: 201} {
+		if err := st.Update(chatID, func(chat *store.Chat) {
+			chat.VoiceCallID = callID
+			chat.AutoPlay = true
+			chat.PlayAdminOnly = true
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bot := &Bot{
+		log:     log,
+		store:   st,
+		manager: music.NewManager(log, nil, music.Options{}, nil),
+	}
+	update := &tg.UpdateGroupCall{Call: &tg.GroupCall{ID: 102, AccessHash: 1002}}
+	update.SetPeer(&tg.PeerChannel{ChannelID: 42})
+	if err := bot.onAssistantGroupCall(context.Background(), tg.Entities{}, update); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := st.Get(42)
+	if changed.VoiceCallID != 102 || changed.AutoPlay || changed.PlayAdminOnly {
+		t.Fatalf("updated chat settings = %+v, want new call and playback switches off", changed)
+	}
+	untouched := st.Get(43)
+	if untouched.VoiceCallID != 201 || !untouched.AutoPlay || !untouched.PlayAdminOnly {
+		t.Fatalf("other chat settings changed: %+v", untouched)
+	}
+
+	if err := st.Update(42, func(chat *store.Chat) {
+		chat.AutoPlay = true
+		chat.PlayAdminOnly = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	update.Call = &tg.GroupCallDiscarded{ID: 102}
+	if err := bot.onAssistantGroupCall(context.Background(), tg.Entities{}, update); err != nil {
+		t.Fatal(err)
+	}
+	ended := st.Get(42)
+	if ended.VoiceCallID != 0 || ended.AutoPlay || ended.PlayAdminOnly {
+		t.Fatalf("ended chat settings = %+v, want playback defaults", ended)
+	}
+	untouched = st.Get(43)
+	if untouched.VoiceCallID != 201 || !untouched.AutoPlay || !untouched.PlayAdminOnly {
+		t.Fatalf("ending chat 42's call changed chat 43: %+v", untouched)
 	}
 }
 
@@ -53,6 +135,10 @@ func TestRetryableGroupCallJoinError(t *testing.T) {
 	transient := fmt.Errorf("join group call: %w", tgerr.New(500, "INTERDC_CALL_ERROR_5"))
 	if !retryableGroupCallJoinError(transient) {
 		t.Fatal("expected INTERDC_CALL_ERROR 500 to be retried")
+	}
+	connectionTimeout := fmt.Errorf("voice chat join: %s", "timed out waiting for group call to connect")
+	if !retryableGroupCallJoinError(connectionTimeout) {
+		t.Fatal("expected a group-call connection timeout to be retried")
 	}
 
 	for _, err := range []error{
@@ -89,14 +175,42 @@ func TestQueuedCardCallbacksTrackPlayAndCloseActions(t *testing.T) {
 	if got := keyboard[0][0]["callback_data"]; got != "queue:play:3" {
 		t.Errorf("play callback = %v, want queue:play:3", got)
 	}
-	if got := keyboard[0][0]["text"]; got != queuePlayButtonText {
-		t.Errorf("play button text = %v, want %q", got, queuePlayButtonText)
+	if got := keyboard[0][0]["text"]; got != fancyText("play now") {
+		t.Errorf("play button text = %v, want styled PLAY NOW", got)
+	}
+	if got := keyboard[0][0]["style"]; got != "success" {
+		t.Errorf("play button style = %v, want success", got)
 	}
 	if got := keyboard[0][1]["callback_data"]; got != "queue:close:3" {
 		t.Errorf("close callback = %v, want queue:close:3", got)
 	}
-	if got := keyboard[0][1]["text"]; got != closeButtonText {
-		t.Errorf("close button text = %v, want %q", got, closeButtonText)
+	if got := keyboard[0][1]["text"]; got != fancyText("close") {
+		t.Errorf("close button text = %v, want styled CLOSE", got)
+	}
+	if got := keyboard[0][1]["style"]; got != "danger" {
+		t.Errorf("close button style = %v, want danger", got)
+	}
+}
+
+func TestQueuedTrackMessageUsesFormattedHTMLAndEscapesUserText(t *testing.T) {
+	got := queuedTrackMessage(music.Track{
+		Title:         "<Song & title>",
+		Duration:      3*time.Minute + 24*time.Second,
+		RequesterName: "Listener",
+	}, 0)
+	want := "<blockquote>✦ ♫ " + fancyText("Added to queue") + "</blockquote>\n" +
+		"<blockquote>🎧 " + fancyText("Title") + " : &lt;Song &amp; title&gt;\n" +
+		"◷ " + fancyText("Duration") + " : 03:24\n" +
+		"♙ " + fancyText("Loaded by") + " : Listener</blockquote>"
+	if got != want {
+		t.Fatalf("queuedTrackMessage() = %q, want %q", got, want)
+	}
+}
+
+func TestQueuedPlaylistCardIncludesPlaylistCount(t *testing.T) {
+	got := queuedCardText(music.Track{Title: "Playlist track", Duration: 2 * time.Minute}, 4)
+	if !strings.Contains(got, "▣ "+fancyText("Playlist")+" : 4 "+fancyText("tracks")) {
+		t.Fatalf("queued playlist card missing playlist count: %q", got)
 	}
 }
 

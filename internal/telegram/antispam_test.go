@@ -52,14 +52,20 @@ func TestSpamGuardUserCooldown(t *testing.T) {
 	if !g.allowCommand(100, 2, "play", "song b") {
 		t.Fatal("another user should not be throttled")
 	}
+	if !g.allowCommand(200, 1, "play", "song b") {
+		t.Fatal("user cooldown in one chat should not affect another chat")
+	}
 }
 
 func TestSpamGuardCallbackCooldown(t *testing.T) {
 	g := newSpamGuard()
-	if !g.allowCallback(7, "help") {
+	if !g.allowCallback(100, 7, "help") {
 		t.Fatal("first tap should pass")
 	}
-	if g.allowCallback(7, "help") {
+	if g.allowCallback(100, 7, "help") {
 		t.Fatal("rapid second tap should be dropped")
+	}
+	if !g.allowCallback(200, 7, "help") {
+		t.Fatal("callback cooldown in one chat should not affect another chat")
 	}
 }

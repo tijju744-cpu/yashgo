@@ -20,7 +20,12 @@ type spamGuard struct {
 	mu       sync.Mutex
 	seen     map[string]time.Time // chat:message -> expiry
 	lastCmd  map[string]time.Time // chat:command:args -> last handled
-	lastUser map[int64]time.Time  // user id -> last accepted command
+	lastUser map[chatUserKey]time.Time
+}
+
+type chatUserKey struct {
+	chatID int64
+	userID int64
 }
 
 const (
@@ -36,7 +41,7 @@ func newSpamGuard() *spamGuard {
 	return &spamGuard{
 		seen:     map[string]time.Time{},
 		lastCmd:  map[string]time.Time{},
-		lastUser: map[int64]time.Time{},
+		lastUser: map[chatUserKey]time.Time{},
 	}
 }
 
@@ -75,22 +80,23 @@ func (g *spamGuard) allowCommand(chatID, userID int64, name, args string) bool {
 		return false
 	}
 	if userID != 0 {
-		if last, ok := g.lastUser[userID]; ok && now.Sub(last) < userCooldown {
+		userKey := chatUserKey{chatID: chatID, userID: userID}
+		if last, ok := g.lastUser[userKey]; ok && now.Sub(last) < userCooldown {
 			return false
 		}
-		g.lastUser[userID] = now
+		g.lastUser[userKey] = now
 	}
 	g.lastCmd[cmdKey] = now
 	return true
 }
 
 // allowCallback applies a short cooldown to inline button taps.
-func (g *spamGuard) allowCallback(userID int64, data string) bool {
+func (g *spamGuard) allowCallback(chatID, userID int64, data string) bool {
 	if g == nil {
 		return true
 	}
 	now := time.Now()
-	key := fmt.Sprintf("cb:%d:%s", userID, data)
+	key := fmt.Sprintf("cb:%d:%d:%s", chatID, userID, data)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()

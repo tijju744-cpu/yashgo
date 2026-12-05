@@ -75,6 +75,21 @@ func TestSetCookiesFileRejectsDirectory(t *testing.T) {
 	}
 }
 
+func TestSearchArgsUseInnertubeAndFlatResults(t *testing.T) {
+	got := searchArgs("ytsearch5:lofi", true)
+	want := []string{
+		"--no-warnings", "--ignore-config", "--no-progress",
+		"--socket-timeout", "10",
+		"--retries", "0",
+		"--extractor-retries", "0",
+		"--extractor-args", innertubeExtractorArgs,
+		"--flat-playlist", "-j", "--", "ytsearch5:lofi",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("search args = %#v, want %#v", got, want)
+	}
+}
+
 func TestDownloadArgsLimitOnlyBackgroundPrefetch(t *testing.T) {
 	regular := downloadArgs("https://example.com/track", "track.audio", false)
 	if len(regular) > 1 && regular[0] == "--limit-rate" {

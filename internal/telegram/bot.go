@@ -251,6 +251,12 @@ func (b *Bot) getLogPeer() tg.InputPeerClass {
 // bot account is configured.
 func (b *Bot) onAssistantMessage(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
 	b.cacheEntities(e)
+	if service, ok := u.Message.(*tg.MessageService); ok {
+		if !b.hasBot() {
+			b.auditBotAdded(e, service)
+		}
+		return nil
+	}
 	m, ok := u.Message.(*tg.Message)
 	if !ok {
 		return nil
@@ -264,6 +270,12 @@ func (b *Bot) onAssistantMessage(ctx context.Context, e tg.Entities, u *tg.Updat
 
 func (b *Bot) onAssistantChannelMessage(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
 	b.cacheEntities(e)
+	if service, ok := u.Message.(*tg.MessageService); ok {
+		if !b.hasBot() {
+			b.auditBotAdded(e, service)
+		}
+		return nil
+	}
 	m, ok := u.Message.(*tg.Message)
 	if !ok {
 		return nil
@@ -275,7 +287,79 @@ func (b *Bot) onAssistantChannelMessage(ctx context.Context, e tg.Entities, u *t
 	return b.handleMessage(ctx, e, m)
 }
 
+func (b *Bot) onAssistantGroupCall(_ context.Context, e tg.Entities, update *tg.UpdateGroupCall) error {
+	if update == nil || update.GetLiveStory() {
+		return nil
+	}
+	b.cacheEntities(e)
+	peer, ok := update.GetPeer()
+	if !ok {
+		return nil
+	}
+	chatID := chatIDOf(peer)
+	if chatID == 0 {
+		return nil
+	}
+
+	switch call := update.GetCall().(type) {
+	case *tg.GroupCall:
+		if call.ID == 0 {
+			return nil
+		}
+		if player := b.manager.Get(chatID); player != nil {
+			currentCall := player.Chat().Call
+			if currentCall == nil || currentCall.ID != call.ID || currentCall.AccessHash != call.AccessHash {
+				b.manager.Leave(chatID, "voice chat restarted")
+				b.stopVideoPresentation(chatID)
+			}
+		}
+
+		settings := b.store.Get(chatID)
+		if settings.VoiceCallID == call.ID && !settings.AutoPlayPending {
+			return nil
+		}
+		reset := false
+		if err := b.store.Update(chatID, func(chat *store.Chat) {
+			reset = updateVoiceCallSession(chat, call.ID)
+		}); err != nil {
+			return fmt.Errorf("update voice-call settings for chat %d: %w", chatID, err)
+		}
+		if reset {
+			b.log.Info("playback settings reset after voice chat restart", "chat", chatID, "call", call.ID)
+		}
+	case *tg.GroupCallDiscarded:
+		if call.ID == 0 {
+			return nil
+		}
+		if player := b.manager.Get(chatID); player != nil {
+			currentCall := player.Chat().Call
+			if currentCall != nil && currentCall.ID == call.ID {
+				b.manager.Leave(chatID, "voice chat ended")
+				b.stopVideoPresentation(chatID)
+			}
+		}
+		settings := b.store.Get(chatID)
+		if settings.VoiceCallID != call.ID {
+			return nil
+		}
+		reset := false
+		if err := b.store.Update(chatID, func(chat *store.Chat) {
+			reset = endVoiceCallSession(chat, call.ID)
+		}); err != nil {
+			return fmt.Errorf("clear voice-call settings for chat %d: %w", chatID, err)
+		}
+		if reset {
+			b.log.Info("playback settings reset after voice chat ended", "chat", chatID, "call", call.ID)
+		}
+	}
+	return nil
+}
+
 func (b *Bot) onCommandMessage(ctx context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {
+	if service, ok := u.Message.(*tg.MessageService); ok {
+		b.auditBotAdded(e, service)
+		return nil
+	}
 	m, ok := u.Message.(*tg.Message)
 	if !ok {
 		return nil
@@ -285,6 +369,10 @@ func (b *Bot) onCommandMessage(ctx context.Context, e tg.Entities, u *tg.UpdateN
 }
 
 func (b *Bot) onCommandChannelMessage(ctx context.Context, e tg.Entities, u *tg.UpdateNewChannelMessage) error {
+	if service, ok := u.Message.(*tg.MessageService); ok {
+		b.auditBotAdded(e, service)
+		return nil
+	}
 	m, ok := u.Message.(*tg.Message)
 	if !ok {
 		return nil
@@ -509,6 +597,32 @@ func (b *Bot) audit(chatID int64, text string) {
 	}
 }
 
+func (b *Bot) auditHTML(chatID int64, text string) {
+	if b.store.Get(chatID).LogEnabled {
+		if p := b.manager.Get(chatID); p != nil {
+			b.notifyHTML(p.Chat().Peer, text)
+		}
+	}
+	if peer := b.getLogPeer(); peer != nil {
+		b.notifyHTML(peer, text)
+	} else if b.logAPI != nil {
+		b.logAPI.SendHTML(context.Background(), text)
+	}
+}
+
+func (b *Bot) notifyHTML(peer tg.InputPeerClass, text string) {
+	if peer == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := b.sendHTML(ctx, peer, 0, text, nil, nil); err != nil {
+			b.log.Warn("could not send formatted audit log", "chat", chatIDOfInputPeer(peer), "err", err)
+		}
+	}()
+}
+
 // OnTrackStart begins/stops video presentation alongside audio playback.
 func (b *Bot) OnTrackStart(p *music.Player, t music.Track) {
 	b.log.Info("track selected for playback", "chat", p.ChatID(), "title", t.Title, "artist", autoplayArtistKey(t.Artist, t.Uploader), "loop", p.Loop().String(), "autoplay", b.store.Get(p.ChatID()).AutoPlay)
@@ -524,42 +638,16 @@ func (b *Bot) OnTrackReady(p *music.Player, t music.Track) {
 	b.log.Info("track stream ready", "chat", p.ChatID(), "title", t.Title)
 	b.rememberPlayedTrack(p.ChatID(), t)
 	b.store.IncPlayed(p.ChatID())
-	if t.RequesterName != "" {
-		b.audit(p.ChatID(), fmt.Sprintf("▶️ %s (by %s)", t.Title, t.RequesterName))
-	} else {
-		b.audit(p.ChatID(), "▶️ "+t.Title)
-	}
+	b.auditHTML(p.ChatID(), formatSongStartedLog(
+		b.botDisplayName(),
+		p.Chat().Title,
+		p.ChatID(),
+		t.Title,
+		t.RequesterName,
+		t.RequesterID,
+	))
 
-	lines := []string{
-		"🎶 Now playing",
-		"• " + t.Title,
-	}
-	details := make([]string, 0, 2)
-	if d := trackDuration(t); d != "" {
-		details = append(details, "⏱ "+d)
-	}
-	if strings.TrimSpace(t.Uploader) != "" {
-		details = append(details, "👤 "+t.Uploader)
-	}
-	if t.Video {
-		details = append(details, "📹 Video in voice chat")
-	}
-	if len(details) > 0 {
-		lines = append(lines, strings.Join(details, "  •  "))
-	}
-	if t.RequesterName != "" {
-		lines = append(lines, "🙋 Requested by "+t.RequesterName)
-	}
-	if strings.TrimSpace(t.URL) != "" {
-		// The link also gives Telegram the thumbnail/channel preview card.
-		lines = append(lines, "🔗 "+t.URL)
-	}
-	lines = append(lines, fmt.Sprintf("📜 Queue: %d  •  🔊 %d%%  •  🔁 %s",
-		p.QueueLength(), p.Volume(), p.Loop()))
-	if filter := p.Filter(); filter != music.FilterOff {
-		lines = append(lines, "🎛 Filter: "+filter.Label())
-	}
-	b.notifyNowPlaying(p, t, strings.Join(lines, "\n"))
+	b.notifyNowPlaying(p, t)
 }
 
 // OnQueueEnd is the music.Hooks implementation.
@@ -1033,6 +1121,17 @@ func (b *Bot) joinChatOnStart(ctx context.Context) {
 				logged = true
 			}
 		} else {
+			settings := b.store.Get(info.ID)
+			if settings.VoiceCallID != info.Call.ID || settings.AutoPlayPending {
+				reset := false
+				if err := b.store.Update(info.ID, func(chat *store.Chat) {
+					reset = updateVoiceCallSession(chat, info.Call.ID)
+				}); err != nil {
+					b.log.Warn("could not update JOIN_CHAT voice-call settings", "chat", info.ID, "call", info.Call.ID, "err", err)
+				} else if reset {
+					b.log.Info("playback settings reset after voice chat restart", "chat", info.ID, "call", info.Call.ID)
+				}
+			}
 			// Keep the assistant in the call even with an empty queue.
 			if err := b.store.Update(info.ID, func(c *store.Chat) { c.Stay247 = true }); err != nil {
 				b.log.Warn("could not save JOIN_CHAT stay setting", "chat", info.ID, "err", err)
@@ -1086,18 +1185,39 @@ func updateVoiceCallSession(settings *store.Chat, callID int64) bool {
 		settings.AutoPlayPending = false
 		return false
 	}
-	resetAutoplay := settings.AutoPlay && !settings.AutoPlayPending
-	if resetAutoplay {
-		settings.AutoPlay = false
-	}
+	resetPlaybackSettings := settings.AutoPlay || settings.AutoPlayPending || settings.PlayAdminOnly
+	settings.AutoPlay = false
+	settings.PlayAdminOnly = false
 	settings.VoiceCallID = callID
 	settings.AutoPlayPending = false
-	return resetAutoplay
+	return resetPlaybackSettings
+}
+
+func endVoiceCallSession(settings *store.Chat, callID int64) bool {
+	if callID == 0 || settings.VoiceCallID != callID {
+		return false
+	}
+	resetPlaybackSettings := settings.AutoPlay || settings.AutoPlayPending || settings.PlayAdminOnly
+	settings.AutoPlay = false
+	settings.PlayAdminOnly = false
+	settings.AutoPlayPending = false
+	settings.VoiceCallID = 0
+	return resetPlaybackSettings
 }
 
 func retryableGroupCallJoinError(err error) bool {
+	if groupCallConnectTimedOut(err) {
+		return true
+	}
+	if err == nil {
+		return false
+	}
 	rpcErr, ok := tgerr.As(err)
 	return ok && rpcErr.Code == 500 && rpcErr.Type == "INTERDC_CALL_ERROR"
+}
+
+func groupCallConnectTimedOut(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "timed out waiting for group call to connect")
 }
 
 // joinCall joins the active voice chat of the given chat with the assistant.
@@ -1115,7 +1235,7 @@ func (b *Bot) joinCall(ctx context.Context, chat music.ChatInfo) (*calls.GroupCa
 	}
 
 	joinAs := &tg.InputPeerUser{UserID: self.ID, AccessHash: self.AccessHash}
-	joinCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	joinCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
 	const maxAttempts = 3
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -1127,7 +1247,8 @@ func (b *Bot) joinCall(ctx context.Context, chat music.ChatInfo) (*calls.GroupCa
 			}
 			cleanupCancel()
 
-			if attempt == maxAttempts || !retryableGroupCallJoinError(err) {
+			retryable := retryableGroupCallJoinError(err)
+			if attempt == maxAttempts || !retryable || (groupCallConnectTimedOut(err) && attempt >= 2) {
 				return nil, fmt.Errorf("voice chat join: %w", err)
 			}
 			b.log.Warn("temporary voice chat join error; retrying", "chat", chat.ID, "attempt", attempt, "err", err)
@@ -1163,18 +1284,23 @@ func (b *Bot) ensurePlayer(c *cmdCtx) (*music.Player, bool, error) {
 		b.log.Warn("could not prepare player", "chat", chatIDOf(c.msg.PeerID), "err", err)
 		return nil, false, err
 	}
+	peerChatID := chatIDOf(c.msg.PeerID)
+	if chat.ID != c.chatID || chat.ID != peerChatID {
+		b.log.Error("refusing player for mismatched chat", "command_chat", c.chatID, "peer_chat", peerChatID, "resolved_chat", chat.ID)
+		return nil, false, fmt.Errorf("chat identity mismatch: command chat %d, resolved chat %d", c.chatID, chat.ID)
+	}
 	if chat.Call != nil {
 		settings := b.store.Get(chat.ID)
 		if settings.VoiceCallID != chat.Call.ID || settings.AutoPlayPending {
-			resetAutoplay := false
+			resetPlaybackSettings := false
 			if err := b.store.Update(chat.ID, func(ch *store.Chat) {
-				resetAutoplay = updateVoiceCallSession(ch, chat.Call.ID)
+				resetPlaybackSettings = updateVoiceCallSession(ch, chat.Call.ID)
 			}); err != nil {
 				b.log.Warn("could not update voice chat session", "chat", chat.ID, "call", chat.Call.ID, "err", err)
 				return nil, false, fmt.Errorf("update voice chat session: %w", err)
 			}
-			if resetAutoplay {
-				b.log.Info("related autoplay reset after voice chat restart", "chat", chat.ID, "call", chat.Call.ID)
+			if resetPlaybackSettings {
+				b.log.Info("playback settings reset after voice chat restart", "chat", chat.ID, "call", chat.Call.ID)
 			}
 		}
 	}

@@ -6,6 +6,7 @@ services:
     env_file:
       - .env
     environment:
+      DB_NAME: ${DB_NAME:-musicbot}
       DATA_FILE: /app/data/chats.json
       SESSION_FILE: /app/data/session.json
       BOT_SESSION_FILE: /app/data/bot-session.json

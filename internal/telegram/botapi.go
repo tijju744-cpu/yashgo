@@ -157,11 +157,14 @@ func (s *botAPISender) sendPhotoWithID(ctx context.Context, chatID int64, photo 
 	if s == nil || chatID == 0 || len(photo) == 0 {
 		return 0, errors.New("bot api: no token, chat id or photo")
 	}
+	caption = styledHTMLText(caption)
+	markup = styledBotAPIFields(markup)
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	fields := map[string]string{
-		"chat_id": strconv.FormatInt(chatID, 10),
-		"caption": caption,
+		"chat_id":    strconv.FormatInt(chatID, 10),
+		"caption":    caption,
+		"parse_mode": "HTML",
 	}
 	if markup != nil {
 		encoded, err := json.Marshal(markup)
@@ -220,10 +223,13 @@ func (s *botAPISender) editPhoto(ctx context.Context, chatID int64, messageID in
 	if s == nil || chatID == 0 || messageID == 0 || len(photo) == 0 {
 		return errors.New("bot api: no token, chat id, message id or photo")
 	}
+	caption = styledHTMLText(caption)
+	markup = styledBotAPIFields(markup)
 	media, err := json.Marshal(map[string]string{
-		"type":    "photo",
-		"media":   "attach://photo",
-		"caption": caption,
+		"type":       "photo",
+		"media":      "attach://photo",
+		"caption":    caption,
+		"parse_mode": "HTML",
 	})
 	if err != nil {
 		return fmt.Errorf("bot api: encode edited photo: %w", err)
@@ -301,6 +307,20 @@ func (s *botAPISender) editText(ctx context.Context, chatID int64, messageID int
 		payload["reply_markup"] = markup
 	}
 	return ignoreUnmodified(s.post(ctx, "editMessageText", payload))
+}
+
+func (s *botAPISender) editReplyMarkup(ctx context.Context, chatID int64, messageID int, markup any) error {
+	if s == nil || chatID == 0 || messageID == 0 {
+		return errors.New("bot api: no token, chat id or message id")
+	}
+	if markup != nil {
+		markup = styledBotAPIFields(markup)
+	}
+	return ignoreUnmodified(s.post(ctx, "editMessageReplyMarkup", map[string]any{
+		"chat_id":      chatID,
+		"message_id":   messageID,
+		"reply_markup": markup,
+	}))
 }
 
 // editRichMessage replaces a message's content with Telegram rich HTML.
@@ -423,6 +443,7 @@ func (s *botAPISender) post(ctx context.Context, method string, payload map[stri
 
 // call invokes a Bot API method and decodes its result into out when non-nil.
 func (s *botAPISender) call(ctx context.Context, method string, payload map[string]any, out any) error {
+	payload = styledBotAPIFields(payload).(map[string]any)
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -478,14 +499,26 @@ func newLogAPISender(token, chatID string, log *slog.Logger) *logAPISender {
 
 // Send delivers text to the log chat without blocking the caller.
 func (s *logAPISender) Send(ctx context.Context, text string) {
+	s.send(ctx, styledBotText(text), "")
+}
+
+func (s *logAPISender) SendHTML(ctx context.Context, text string) {
+	s.send(ctx, styledHTMLText(text), "HTML")
+}
+
+func (s *logAPISender) send(ctx context.Context, text, parseMode string) {
 	if s == nil {
 		return
 	}
-	payload, err := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"chat_id":                  s.chatID,
 		"text":                     text,
 		"disable_web_page_preview": true,
-	})
+	}
+	if parseMode != "" {
+		payload["parse_mode"] = parseMode
+	}
+	encoded, err := json.Marshal(payload)
 	if err != nil {
 		s.log.Warn("could not encode audit message", "err", err)
 		return
@@ -494,7 +527,7 @@ func (s *logAPISender) Send(ctx context.Context, text string) {
 		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(sendCtx, http.MethodPost,
-			"https://api.telegram.org/bot"+s.token+"/sendMessage", bytes.NewReader(payload))
+			"https://api.telegram.org/bot"+s.token+"/sendMessage", bytes.NewReader(encoded))
 		if err != nil {
 			s.log.Warn("could not build audit request", "err", redactBotToken(err, s.token))
 			return

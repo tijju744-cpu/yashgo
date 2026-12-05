@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -25,7 +26,11 @@ func (b *Bot) dispatch(c *cmdCtx, name, args string) {
 	case "ping":
 		b.cmdPing(c)
 	case "start":
-		b.cmdStart(c)
+		if strings.EqualFold(args, "help") && !isGroupPeer(c.peer) {
+			b.cmdHelp(c)
+		} else {
+			b.cmdStart(c)
+		}
 	case "help", "h", "commands":
 		b.cmdHelp(c)
 	case "play", "p", "song":
@@ -214,7 +219,7 @@ func (b *Bot) pingMarkup() tg.ReplyMarkupClass {
 	_, _, support := b.startLinks()
 	return &tg.ReplyInlineMarkup{Rows: []tg.KeyboardInlineButtonRow{
 		{Buttons: []tg.KeyboardInlineButton{
-			{Text: supportButtonText, Type: &tg.InlineButtonTypeURL{URL: support}},
+			{Text: styledBotText(supportButtonText), Type: &tg.InlineButtonTypeURL{URL: support}},
 		}},
 	}}
 }

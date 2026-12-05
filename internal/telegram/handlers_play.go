@@ -13,6 +13,7 @@ import (
 	"gomusicbot/internal/music"
 	"gomusicbot/internal/store"
 	"gomusicbot/internal/ytdl"
+	stdhtml "html"
 	"strings"
 	"time"
 )
@@ -106,13 +107,13 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 		"tracks", len(tracks),
 		"error", err,
 	)
+	loading.finish()
 	if err != nil {
 		cancelPrepare()
 		prepared := <-prepCh
 		if prepared.err == nil && prepared.created {
 			prepared.p.Close("play request failed")
 		}
-		loading.finish()
 		b.say(c, "❌ Could not resolve: "+err.Error())
 		return
 	}
@@ -123,7 +124,6 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 		if prepared.err == nil && prepared.created {
 			prepared.p.Close("play request returned no playable tracks")
 		}
-		loading.finish()
 		if !video && isProfileAudioRequest(args) {
 			b.say(c, "❌ No playable profile audio was found for that user.")
 		} else {
@@ -134,11 +134,9 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 
 	prepared := <-prepCh
 	if prepared.err != nil {
-		loading.finish()
 		b.say(c, "❌ "+prepared.err.Error())
 		return
 	}
-	loading.finish()
 	p, created := prepared.p, prepared.created
 	if mode, ok := music.ParseLoopMode(b.store.Get(c.chatID).Loop); ok {
 		p.SetLoop(mode)
@@ -181,13 +179,61 @@ func (b *Bot) cmdPlayMode(c *cmdCtx, args string, video bool) {
 }
 
 func (b *Bot) sendQueuedTrackCard(c *cmdCtx, track music.Track, position int) {
-	text := strings.Join([]string{
-		"🎵 𝗔𝗗𝗗𝗘𝗗 𝗧𝗢 𝗤𝗨𝗘𝗨𝗘",
-		"",
-		"• " + truncateText(oneLine(track.Title), 90),
-		"• " + trackDuration(track),
-	}, "\n")
+	text := queuedTrackMessage(track, position)
 	b.sendQueuedCard(c, []music.Track{track}, position, text)
+}
+
+// queuedTrackMessage returns the HTML text of the "added to queue" card.
+// position is kept for callers; the new layout does not print it.
+func queuedTrackMessage(track music.Track, position int) string {
+	return queuedCardText(track, 0)
+}
+
+// queuedCardText builds the card. playlist > 1 adds a "PLAYLIST" line.
+func queuedCardText(track music.Track, playlist int) string {
+	requester := truncateText(oneLine(track.RequesterName), 60)
+	if requester == "" {
+		requester = "Unknown"
+	}
+	lines := []string{
+		"🎧 " + fancyText("Title") + " : " + stdhtml.EscapeString(truncateText(oneLine(track.Title), 90)),
+		"◷ " + fancyText("Duration") + " : " + queuedTrackClock(track),
+		"♙ " + fancyText("Loaded by") + " : " + stdhtml.EscapeString(requester),
+	}
+	if playlist > 1 {
+		lines = append(lines, fmt.Sprintf("▣ %s : %d %s", fancyText("Playlist"), playlist, fancyText("tracks")))
+	}
+	return "<blockquote>✦ ♫ " + fancyText("Added to queue") + "</blockquote>\n" +
+		"<blockquote>" + strings.Join(lines, "\n") + "</blockquote>"
+}
+
+// queuedTrackClock formats the duration as 05:01 (or 1:05:01 for long tracks).
+func queuedTrackClock(track music.Track) string {
+	if track.Live || track.Duration <= 0 {
+		return fancyText("live")
+	}
+	duration := track.Duration.Round(time.Second)
+	hours := int(duration / time.Hour)
+	minutes := int((duration % time.Hour) / time.Minute)
+	seconds := int((duration % time.Minute) / time.Second)
+	if hours > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", hours, minutes, seconds)
+	}
+	return fmt.Sprintf("%02d:%02d", minutes, seconds)
+}
+
+func queuedTrackLength(track music.Track) string {
+	if track.Live || track.Duration <= 0 {
+		return "live"
+	}
+	duration := track.Duration.Round(time.Second)
+	hours := int(duration / time.Hour)
+	minutes := int((duration % time.Hour) / time.Minute)
+	seconds := int((duration % time.Minute) / time.Second)
+	if hours > 0 {
+		return fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
+	}
+	return fmt.Sprintf("%dm %ds", int(duration/time.Minute), seconds)
 }
 
 func (b *Bot) sendQueuedPlaylistCard(c *cmdCtx, added int, tracks []music.Track, p *music.Player) {
@@ -199,8 +245,7 @@ func (b *Bot) sendQueuedPlaylistCard(c *cmdCtx, added int, tracks []music.Track,
 			break
 		}
 	}
-	text := fmt.Sprintf("🎵 𝗔𝗗𝗗𝗘𝗗 𝗧𝗢 𝗤𝗨𝗘𝗨𝗘\n\n• %d tracks from this playlist\n• Next: %s",
-		added, truncateText(oneLine(first.Title), 90))
+	text := queuedCardText(first, added)
 	requested := make(map[string]bool, len(tracks))
 	for _, track := range tracks {
 		requested[track.URL] = true
@@ -221,34 +266,23 @@ func (b *Bot) sendQueuedCard(c *cmdCtx, tracks []music.Track, position int, text
 	markup := queuedCardMarkup(position)
 	if b.apiSender != nil {
 		chatID := chatIDOfInputPeer(c.peer)
-		if len(tracks) > 0 {
-			card, err := renderNowPlayingCard(tracks[0], nil)
-			if err == nil {
-				messageID, sendErr := b.apiSender.sendPhotoWithID(c.ctx, chatID, card, text, markup)
-				if sendErr == nil {
-					b.rememberQueueCard(c.chatID, messageID, tracks)
-					return
-				}
-				b.log.Warn("could not send queued photo card", "chat", c.chatID, "err", sendErr)
-			} else {
-				b.log.Warn("could not render queued photo card", "chat", c.chatID, "err", err)
-			}
-		}
-		messageID, err := b.apiSender.sendTextWithID(c.ctx, chatID, text, c.replyTo, "", markup)
+		messageID, err := b.apiSender.sendTextWithID(c.ctx, chatID, text, c.replyTo, "HTML", markup)
 		if err == nil {
 			b.rememberQueueCard(c.chatID, messageID, tracks)
 			return
 		}
 		b.log.Warn("could not send queued text card", "chat", c.chatID, "err", err)
 	}
-	b.say(c, text)
+	if err := b.sendHTML(c.ctx, c.peer, c.replyTo, text, nil, markup); err != nil {
+		b.log.Warn("could not send queued card fallback", "chat", c.chatID, "err", err)
+	}
 }
 
 func queuedCardMarkup(position int) map[string]any {
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{{
-			{"text": queuePlayButtonText, "callback_data": fmt.Sprintf("queue:play:%d", position)},
-			{"text": closeButtonText, "callback_data": fmt.Sprintf("queue:close:%d", position)},
+			{"text": fancyText("play now"), "callback_data": fmt.Sprintf("queue:play:%d", position), "style": "success"},
+			{"text": fancyText("close"), "callback_data": fmt.Sprintf("queue:close:%d", position), "style": "danger"},
 		}},
 	}
 }

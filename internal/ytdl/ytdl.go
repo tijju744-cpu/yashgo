@@ -54,6 +54,7 @@ type cachedStream struct {
 
 // searchCacheTTL makes a repeated search instant.
 const searchCacheTTL = 5 * time.Minute
+const searchAttemptTimeout = 15 * time.Second
 
 type cachedSearch struct {
 	infos   []Info
@@ -147,21 +148,50 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]Info, e
 	target := fmt.Sprintf("ytsearch%d:%s", limit, query)
 	// Flat extraction returns title/duration/uploader from the search page
 	// itself; a full extraction per result is several times slower.
-	out, err := c.run(ctx, c.withCookies(
-		"--no-warnings", "--ignore-config", "--no-progress",
-		"--socket-timeout", "15",
-		"--flat-playlist",
-		"-j", "--", target,
-	)...)
-	if err != nil {
-		return nil, err
-	}
-	infos, err := decodeLines(out, limit)
-	if err != nil {
-		return nil, err
+	infos, searchErr := c.searchOnce(ctx, target, limit, true)
+	if searchErr != nil || len(infos) == 0 {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("yt-dlp: search: %w", ctx.Err())
+		}
+		if searchErr != nil {
+			c.log.Debug("Innertube search failed; trying the default YouTube extractor", "err", searchErr)
+		}
+		fallbackInfos, fallbackErr := c.searchOnce(ctx, target, limit, false)
+		if fallbackErr != nil {
+			if searchErr != nil {
+				return nil, fmt.Errorf("yt-dlp: Innertube search failed (%v); default search failed: %w", searchErr, fallbackErr)
+			}
+			return nil, fallbackErr
+		}
+		infos = fallbackInfos
 	}
 	c.storeSearch(key, infos)
 	return infos, nil
+}
+
+func (c *Client) searchOnce(ctx context.Context, target string, limit int, innertube bool) ([]Info, error) {
+	searchCtx, cancel := context.WithTimeout(ctx, searchAttemptTimeout)
+	defer cancel()
+
+	args := searchArgs(target, innertube)
+	out, err := c.run(searchCtx, c.withCookies(args...)...)
+	if err != nil {
+		return nil, err
+	}
+	return decodeLines(out, limit)
+}
+
+func searchArgs(target string, innertube bool) []string {
+	args := []string{
+		"--no-warnings", "--ignore-config", "--no-progress",
+		"--socket-timeout", "10",
+		"--retries", "0",
+		"--extractor-retries", "0",
+	}
+	if innertube {
+		args = append(args, "--extractor-args", innertubeExtractorArgs)
+	}
+	return append(args, "--flat-playlist", "-j", "--", target)
 }
 
 func (c *Client) cachedSearch(key string) ([]Info, bool) {
@@ -731,6 +761,9 @@ func (c *Client) run(ctx context.Context, args ...string) ([]byte, error) {
 	cmd.Stderr = stderr
 
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("yt-dlp: %w", ctx.Err())
+		}
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return nil, fmt.Errorf("yt-dlp: timed out after %s", c.timeout)
 		}

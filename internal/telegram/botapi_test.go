@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gotd/td/tg"
 )
@@ -71,6 +72,69 @@ func TestBotAPITransportErrorsRedactToken(t *testing.T) {
 	}
 }
 
+func TestDeleteBotMessageUsesBotAPI(t *testing.T) {
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/bottest-token/deleteMessage" {
+			t.Errorf("request path = %q, want deleteMessage", req.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Errorf("decode delete request: %v", err)
+		}
+		if got := payload["chat_id"]; got != float64(-1000000000123) {
+			t.Errorf("chat_id = %v, want -1000000000123", got)
+		}
+		if got := payload["message_id"]; got != float64(17) {
+			t.Errorf("message_id = %v, want 17", got)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+	bot := &Bot{apiSender: sender, log: slog.Default()}
+
+	if err := bot.deleteBotMessage(context.Background(), &tg.InputPeerChannel{ChannelID: 123, AccessHash: 456}, 17); err != nil {
+		t.Fatalf("deleteBotMessage returned an error: %v", err)
+	}
+}
+
+func TestLogAPISenderSendHTMLSetsHTMLParseMode(t *testing.T) {
+	payloads := make(chan map[string]any, 1)
+	sender := &logAPISender{
+		token:  "test-token",
+		chatID: "-100123",
+		log:    slog.Default(),
+		client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			var payload map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+				t.Errorf("decode audit request: %v", err)
+			}
+			payloads <- payload
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{}}`)),
+				Header:     make(http.Header),
+			}, nil
+		})},
+	}
+
+	sender.SendHTML(context.Background(), "<b>Song started</b>")
+	select {
+	case payload := <-payloads:
+		if payload["parse_mode"] != "HTML" {
+			t.Errorf("parse_mode = %v, want HTML", payload["parse_mode"])
+		}
+		if payload["text"] != "<b>𝐒ᴏɴɢ 𝐒ᴛᴀʀᴛᴇᴅ</b>" {
+			t.Errorf("text = %v, want styled HTML content", payload["text"])
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for audit request")
+	}
+}
+
 func TestSendRichMessageUsesRichMessagePayload(t *testing.T) {
 	markup := map[string]any{"inline_keyboard": [][]map[string]any{{{"text": "Help", "callback_data": "help"}}}}
 	sender := &botAPISender{token: "test-token"}
@@ -86,7 +150,7 @@ func TestSendRichMessageUsesRichMessagePayload(t *testing.T) {
 			t.Errorf("chat_id = %v, want -100123", payload["chat_id"])
 		}
 		richMessage, ok := payload["rich_message"].(map[string]any)
-		if !ok || richMessage["html"] != "<h1>Welcome</h1>" {
+		if !ok || richMessage["html"] != "<h1>𝐖ᴇʟᴄᴏᴍᴇ</h1>" {
 			t.Errorf("rich_message = %#v", payload["rich_message"])
 		}
 		if _, ok := payload["reply_markup"]; !ok {
@@ -126,7 +190,7 @@ func TestEditRichMessageUsesRichMessagePayload(t *testing.T) {
 			t.Errorf("edit identifiers = chat %v, message %v", payload["chat_id"], payload["message_id"])
 		}
 		richMessage, ok := payload["rich_message"].(map[string]any)
-		if !ok || richMessage["html"] != "<h1>Welcome</h1>" {
+		if !ok || richMessage["html"] != "<h1>𝐖ᴇʟᴄᴏᴍᴇ</h1>" {
 			t.Errorf("rich_message = %#v", payload["rich_message"])
 		}
 		return &http.Response{
@@ -195,7 +259,7 @@ func TestLoadingMessageDeletesThroughBotAPI(t *testing.T) {
 
 func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
 	photoBytes := []byte("png data")
-	markup := nowPlayingMarkupJSON()
+	markup := nowPlayingMarkupJSON(false)
 	sender := &botAPISender{token: "test-token"}
 	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/bottest-token/sendPhoto" {
@@ -239,7 +303,9 @@ func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
 		if !photoSeen {
 			t.Error("multipart request did not contain a photo")
 		}
-		if fields["chat_id"] != "-100123" || fields["caption"] != "Now playing" {
+		if fields["chat_id"] != "-100123" ||
+			fields["caption"] != `<a href="https://example.com/song?a=1&amp;b=2">𝐓ᴇꜱᴛ 𝐒ᴏɴɢ</a>` ||
+			fields["parse_mode"] != "HTML" {
 			t.Errorf("multipart fields = %#v", fields)
 		}
 		var gotMarkup map[string]any
@@ -253,7 +319,8 @@ func TestSendPhotoUploadsImageAndMarkup(t *testing.T) {
 		}, nil
 	})}
 
-	err := sender.sendPhoto(context.Background(), -100123, photoBytes, "Now playing", markup)
+	err := sender.sendPhoto(context.Background(), -100123, photoBytes,
+		`<a href="https://example.com/song?a=1&amp;b=2">Test Song</a>`, markup)
 	if err != nil {
 		t.Fatalf("sendPhoto returned an error: %v", err)
 	}
@@ -280,7 +347,7 @@ func TestSendPhotoWithIDReturnsMessageID(t *testing.T) {
 
 func TestEditPhotoReplacesQueuedCardMedia(t *testing.T) {
 	photoBytes := []byte("now-playing image")
-	markup := nowPlayingMarkupJSON()
+	markup := nowPlayingMarkupJSON(false)
 	sender := &botAPISender{token: "test-token"}
 	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path != "/bottest-token/editMessageMedia" {
@@ -324,7 +391,8 @@ func TestEditPhotoReplacesQueuedCardMedia(t *testing.T) {
 		if err := json.Unmarshal([]byte(fields["media"]), &media); err != nil {
 			t.Fatalf("decode media: %v", err)
 		}
-		if media["type"] != "photo" || media["media"] != "attach://photo" || media["caption"] != "Now playing" {
+		if media["type"] != "photo" || media["media"] != "attach://photo" ||
+			media["caption"] != "𝐍ᴏᴡ 𝐏ʟᴀʏɪɴɢ" || media["parse_mode"] != "HTML" {
 			t.Errorf("edited media = %#v", media)
 		}
 		if !photoSeen {
@@ -346,6 +414,37 @@ func TestEditPhotoReplacesQueuedCardMedia(t *testing.T) {
 	}
 }
 
+func TestEditReplyMarkupUpdatesAutoplayButtonWithoutChangingCardText(t *testing.T) {
+	sender := &botAPISender{token: "test-token"}
+	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/bottest-token/editMessageReplyMarkup" {
+			t.Errorf("request path = %q, want editMessageReplyMarkup", req.URL.Path)
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		if payload["chat_id"] != float64(-100123) || payload["message_id"] != float64(456) {
+			t.Errorf("edit identifiers = chat %v, message %v", payload["chat_id"], payload["message_id"])
+		}
+		keyboard := payload["reply_markup"].(map[string]any)["inline_keyboard"].([]any)
+		row := keyboard[1].([]any)
+		button := row[0].(map[string]any)
+		if button["callback_data"] != "np:autoplay" || button["style"] != "success" {
+			t.Errorf("updated autoplay button = %#v", button)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`)),
+			Header:     make(http.Header),
+		}, nil
+	})}
+
+	if err := sender.editReplyMarkup(context.Background(), -100123, 456, nowPlayingMarkupJSON(true)); err != nil {
+		t.Fatalf("editReplyMarkup returned an error: %v", err)
+	}
+}
+
 func TestSendPhotoURLPassesPhotoCaptionAndMarkup(t *testing.T) {
 	sender := &botAPISender{token: "test-token"}
 	sender.client = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -358,7 +457,7 @@ func TestSendPhotoURLPassesPhotoCaptionAndMarkup(t *testing.T) {
 		}
 		if payload["chat_id"] != float64(-100123) ||
 			payload["photo"] != "https://files.catbox.moe/mwestf.jpg" ||
-			payload["caption"] != "Welcome" ||
+			payload["caption"] != "𝐖ᴇʟᴄᴏᴍᴇ" ||
 			payload["parse_mode"] != "HTML" {
 			t.Errorf("sendPhoto payload = %#v", payload)
 		}

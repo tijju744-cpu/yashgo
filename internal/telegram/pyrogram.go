@@ -22,7 +22,8 @@ import (
 //	struct.pack(">BI?256sQ?", dc_id, api_id, test_mode, auth_key, user_id, is_bot)
 //
 // String session generators used by most music bots emit this format, while
-// gotd only ships a Telethon decoder, so we handle it here.
+// gotd only ships a Telethon decoder, so we handle it here. The embedded API ID
+// is ignored; the configured API_ID and API_HASH are used for the client.
 func pyrogramSession(raw string) (*session.Data, error) {
 	raw = strings.TrimSpace(raw)
 	buf, err := decodeSessionBase64(raw)

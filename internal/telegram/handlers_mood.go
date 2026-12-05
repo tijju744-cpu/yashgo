@@ -31,16 +31,33 @@ type moodOption struct {
 	key   string
 	label string
 	query string
+	// style is the Bot API button colour: primary (blue), success (green), danger (red).
+	style string
 }
 
 var moodOptions = []moodOption{
-	{key: "sad", label: "🥀 𝐒𝐀𝐃", query: "Hindi sad heartbreak songs playlist"},
-	{key: "happy", label: "☀️ 𝐇𝐀𝐏𝐏𝐘", query: "Hindi happy feel good Bollywood songs playlist"},
-	{key: "study", label: "📚 𝐒𝐓𝐔𝐃𝐘", query: "Hindi instrumental study focus music playlist"},
-	{key: "party", label: "🎉 𝐏𝐀𝐑𝐓𝐘", query: "Hindi Bollywood party dance songs playlist"},
-	{key: "sleep", label: "🌙 𝐒𝐋𝐄𝐄𝐏", query: "Hindi relaxing sleep instrumental music playlist"},
-	{key: "workout", label: "💪 𝐖𝐎𝐑𝐊𝐎𝐔𝐓", query: "Hindi Bollywood workout motivation songs playlist"},
-	{key: "focus", label: "🎯 𝐅𝐎𝐂𝐔𝐒", query: "Hindi focus concentration instrumental music playlist"},
+	{key: "sad", label: "🥀 " + fancyText("sad"), style: "primary", query: "Hindi sad heartbreak songs playlist"},
+	{key: "happy", label: "☀️ " + fancyText("happy"), style: "success", query: "Hindi happy feel good Bollywood songs playlist"},
+	{key: "study", label: "📚 " + fancyText("study"), style: "primary", query: "Hindi instrumental study focus music playlist"},
+	{key: "party", label: "🎉 " + fancyText("party"), style: "success", query: "Hindi Bollywood party dance songs playlist"},
+	{key: "sleep", label: "🌙 " + fancyText("sleep"), style: "primary", query: "Hindi relaxing sleep instrumental music playlist"},
+	{key: "workout", label: "💪 " + fancyText("workout"), style: "danger", query: "Hindi Bollywood workout motivation songs playlist"},
+	{key: "focus", label: "🎯 " + fancyText("focus"), style: "success", query: "Hindi focus concentration instrumental music playlist"},
+}
+
+func monoText(text string) string {
+	var sb strings.Builder
+	for _, r := range strings.ToUpper(text) {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			sb.WriteRune(0x1D670 + (r - 'A'))
+		case r >= '0' && r <= '9':
+			sb.WriteRune(0x1D7F6 + (r - '0'))
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
 }
 
 func (b *Bot) cmdMood(c *cmdCtx, args string) {
@@ -59,9 +76,9 @@ func (b *Bot) cmdMood(c *cmdCtx, args string) {
 			b.say(c, "❌ Could not save mood setting.")
 			return
 		}
-		if err := b.sendStyled(c.ctx, c.peer, c.replyTo,
-			"🎧 <b>Choose a Hindi mood</b>\nEach selection aims for 30–40 minutes after the current queue; shorter playlists are queued when fewer unique songs are available.",
-			b.moodMarkup(), b.moodMarkupJSON()); err != nil {
+		menu := "🎧 " + monoText("Choose a Hindi mood") + "\n" +
+			monoText("Each selection aims for 30–40 minutes after the current queue; shorter playlists are queued when fewer unique songs are available.")
+		if err := b.sendStyled(c.ctx, c.peer, c.replyTo, menu, b.moodMarkup(), b.moodMarkupJSON()); err != nil {
 			b.log.Warn("could not send mood menu", "chat", c.chatID, "err", err)
 			b.say(c, "🎧 Mood selection is on. Use /mood on to open the buttons again.")
 		}
@@ -77,15 +94,23 @@ func (b *Bot) cmdMood(c *cmdCtx, args string) {
 	}
 }
 
+func moodButtonJSON(mood moodOption) map[string]any {
+	return map[string]any{
+		"text":          mood.label,
+		"callback_data": "mood:" + mood.key,
+		"style":         mood.style,
+	}
+}
+
 func (b *Bot) moodMarkupJSON() map[string]any {
 	support := b.moodSupportURL()
 	return map[string]any{
 		"inline_keyboard": [][]map[string]any{
-			{{"text": moodOptions[0].label, "callback_data": "mood:" + moodOptions[0].key}, {"text": moodOptions[1].label, "callback_data": "mood:" + moodOptions[1].key}},
-			{{"text": moodOptions[2].label, "callback_data": "mood:" + moodOptions[2].key}, {"text": moodOptions[3].label, "callback_data": "mood:" + moodOptions[3].key}},
-			{{"text": moodOptions[4].label, "callback_data": "mood:" + moodOptions[4].key}, {"text": moodOptions[5].label, "callback_data": "mood:" + moodOptions[5].key}},
-			{{"text": moodOptions[6].label, "callback_data": "mood:" + moodOptions[6].key}},
-			{{"text": supportButtonText, "url": support}},
+			{moodButtonJSON(moodOptions[0]), moodButtonJSON(moodOptions[1])},
+			{moodButtonJSON(moodOptions[2]), moodButtonJSON(moodOptions[3])},
+			{moodButtonJSON(moodOptions[4]), moodButtonJSON(moodOptions[5])},
+			{moodButtonJSON(moodOptions[6])},
+			{{"text": supportButtonText, "url": support, "style": "primary"}},
 		},
 	}
 }
@@ -96,7 +121,7 @@ func (b *Bot) moodMarkup() tg.ReplyMarkupClass {
 		{Buttons: []tg.KeyboardInlineButton{moodButton(moodOptions[2]), moodButton(moodOptions[3])}},
 		{Buttons: []tg.KeyboardInlineButton{moodButton(moodOptions[4]), moodButton(moodOptions[5])}},
 		{Buttons: []tg.KeyboardInlineButton{moodButton(moodOptions[6])}},
-		{Buttons: []tg.KeyboardInlineButton{{Text: supportButtonText, Type: &tg.InlineButtonTypeURL{URL: b.moodSupportURL()}}}},
+		{Buttons: []tg.KeyboardInlineButton{{Text: styledBotText(supportButtonText), Type: &tg.InlineButtonTypeURL{URL: b.moodSupportURL()}}}},
 	}
 	return &tg.ReplyInlineMarkup{Rows: rows}
 }
@@ -121,7 +146,7 @@ func (b *Bot) handleMoodCallback(
 	data string,
 	answer func(string),
 ) {
-	if !b.spam.allowCallback(q.UserID, data) {
+	if !b.spam.allowCallback(chatIDOf(q.Peer), q.UserID, data) {
 		answer("Please wait a moment")
 		return
 	}
@@ -162,13 +187,19 @@ func (b *Bot) handleMoodCallback(
 		return
 	}
 
-	answer("Finding a Hindi " + mood.key + " playlist…")
+	answer("🔎 Searching " + mood.key + " songs…")
 	endPlayRequest := b.beginPlayRequest(chatID)
 	go func() {
 		defer endPlayRequest()
 		workCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		c.ctx = workCtx
+
+		b.reply(workCtx, peer, q.MsgID, fmt.Sprintf(
+			"🔎 %s %s %s",
+			fancyText("searching"), fancyText(mood.key), fancyText("playlist")+"…",
+		))
+
 		if err := b.queueMood(c, mood); err != nil {
 			b.log.Warn("could not queue mood playlist", "chat", chatID, "mood", mood.key, "err", err)
 			b.reply(workCtx, peer, q.MsgID, "❌ "+err.Error())
@@ -219,9 +250,17 @@ func (b *Bot) queueMood(c *cmdCtx, mood moodOption) error {
 	if created {
 		b.audit(c.chatID, "🔊 Assistant joined the voice chat")
 	}
-	message := fmt.Sprintf("🎧 Hindi %s playlist queued: %d tracks, about %s.", mood.key, added, music.FormatDuration(total))
+	message := fmt.Sprintf(
+		"🎧 %s: %d %s, %s %s.",
+		fancyText("hindi "+mood.key+" playlist queued"), added, smallCaps("tracks"),
+		smallCaps("about"), music.FormatDuration(total),
+	)
 	if total < moodMinDuration {
-		message = fmt.Sprintf("🎧 Only %s of unique songs were found, so I queued the %d available %s tracks.", music.FormatDuration(total), added, mood.key)
+		message = fmt.Sprintf(
+			"🎧 %s %s %s %d %s.",
+			fancyText("only"), music.FormatDuration(total),
+			smallCaps("of unique songs were found, so i queued the available"), added, smallCaps(mood.key+" tracks"),
+		)
 	}
 	b.reply(c.ctx, c.peer, c.replyTo, message)
 	return nil

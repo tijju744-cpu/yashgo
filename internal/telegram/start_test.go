@@ -20,9 +20,9 @@ func TestStartRichMessageMatchesWelcomeLayoutAndIncludesPhoto(t *testing.T) {
 	for _, want := range []string{
 		"<h2><b>Hey <i><b>&lt;Alice &amp; Bob&gt;</b></i> 🪶</b></h2>",
 		`<table bordered compact>`,
-		`<tr><td align="center"><b>This is Music Bot. A music player bot with some awesome and useful features. Click on the help button for more info.</b></td></tr>`,
+		`<tr><td align="center"><b>I bring music to your Telegram voice and video chats from YouTube, Spotify, SoundCloud, Apple Music and more — with seamless playback, queue management, autoplay, loop, shuffle, seek and speed controls. ♫</b></td></tr>`,
 		`<img src="tg://photo?id=startphoto"/>`,
-		`<tr><td align="center"><b><i>𝐔𝐬𝐞 𝐭𝐡𝐞 𝐛𝐮𝐭𝐭𝐨𝐧𝐬 𝐛𝐞𝐥𝐨𝐰 𝐭𝐨 𝐠𝐨 𝐢𝐧𝐬𝐢𝐝𝐞 𝐨𝐫 𝐛𝐚𝐜𝐤.</i></b></td></tr>`,
+		`<p><b>✦ To access all my features, tap the buttons below!</b></p>`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("rich message HTML does not contain %q", want)
@@ -47,6 +47,19 @@ func TestStartRichMessageMatchesWelcomeLayoutAndIncludesPhoto(t *testing.T) {
 	}
 }
 
+func TestStartDescriptionMatchesRequestedCopy(t *testing.T) {
+	bot := &Bot{selfBot: &tg.User{FirstName: "Music", Username: "musicbot"}}
+	fallback := bot.startFallbackCardText("Alice")
+	for _, text := range []string{
+		"I bring music to your Telegram voice and video chats from YouTube, Spotify, SoundCloud, Apple Music and more — with seamless playback, queue management, autoplay, loop, shuffle, seek and speed controls. ♫",
+		"✦ To access all my features, tap the buttons below!",
+	} {
+		if !strings.Contains(fallback, text) {
+			t.Errorf("fallback start card does not contain %q", text)
+		}
+	}
+}
+
 func TestStartMarkupMatchesWelcomeButtons(t *testing.T) {
 	bot := &Bot{
 		cfg:     &config.Config{OwnerURL: "https://t.me/owner", SupportURL: "https://t.me/support"},
@@ -65,5 +78,30 @@ func TestStartMarkupMatchesWelcomeButtons(t *testing.T) {
 		keyboard[2][0]["callback_data"] != "help" ||
 		keyboard[2][0]["text"] != helpButtonText {
 		t.Errorf("start keyboard buttons = %#v", keyboard)
+	}
+}
+
+func TestGroupHelpMarkupLinksToDMHelp(t *testing.T) {
+	bot := &Bot{selfBot: &tg.User{Username: "musicbot"}}
+	_, markup := bot.groupHelpMarkup()
+	keyboard := markup["inline_keyboard"].([][]map[string]any)
+	if len(keyboard) != 1 || len(keyboard[0]) != 1 {
+		t.Fatalf("group help keyboard = %#v, want one button", keyboard)
+	}
+	button := keyboard[0][0]
+	if button["text"] != helpButtonText || button["url"] != "https://t.me/musicbot?start=help" {
+		t.Errorf("group help button = %#v, want a DM help deep link", button)
+	}
+}
+
+func TestIsGroupPeer(t *testing.T) {
+	if !isGroupPeer(&tg.InputPeerChannel{ChannelID: 123}) {
+		t.Error("channel peer should be treated as a group")
+	}
+	if !isGroupPeer(&tg.InputPeerChat{ChatID: 123}) {
+		t.Error("chat peer should be treated as a group")
+	}
+	if isGroupPeer(&tg.InputPeerUser{UserID: 123}) {
+		t.Error("user peer should not be treated as a group")
 	}
 }

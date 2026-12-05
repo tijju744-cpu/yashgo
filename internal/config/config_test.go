@@ -9,6 +9,8 @@ package config
 
 import (
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +63,52 @@ func TestAssistantEnvAliases(t *testing.T) {
 	}
 	if got := envBoolAliases(false, "ENABLE_VPLAY"); !got {
 		t.Fatal("ENABLE_VPLAY was not parsed")
+	}
+}
+
+func TestLoadRequiresAPIIDEvenWithSession(t *testing.T) {
+	setSessionConfigEnv(t, "pyrogram-session", "api-hash")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "API_ID") {
+		t.Fatalf("Load error = %v, want API_ID requirement", err)
+	}
+}
+
+func TestLoadStillRequiresAPIHashWithSession(t *testing.T) {
+	setSessionConfigEnv(t, "pyrogram-session", "")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "API_HASH") {
+		t.Fatalf("Load error = %v, want API_HASH requirement", err)
+	}
+}
+
+func TestLoadDefaultsMongoDatabaseToLowercase(t *testing.T) {
+	setSessionConfigEnv(t, "pyrogram-session", "api-hash")
+	t.Setenv("API_ID", "123")
+	t.Setenv("DB_NAME", "")
+	t.Setenv("MONGODB_DB", "")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.MongoDatabase != "musicbot" {
+		t.Fatalf("MongoDatabase = %q, want musicbot", cfg.MongoDatabase)
+	}
+}
+
+func setSessionConfigEnv(t *testing.T, session, apiHash string) {
+	t.Helper()
+	t.Setenv("API_ID", "")
+	t.Setenv("TG_APP_ID", "")
+	t.Setenv("API_HASH", apiHash)
+	t.Setenv("TG_APP_HASH", "")
+	t.Setenv("ASSISTANT_SESSION", session)
+	t.Setenv("STRING_SESSION", "")
+	t.Setenv("TG_SESSION", "")
+	for i := 1; i <= 10; i++ {
+		t.Setenv("STRING"+strconv.Itoa(i), "")
 	}
 }
